@@ -63,6 +63,8 @@ pub extern service Stage {
     fn volume(path: [u8], mut name: [u8]) -> u64 = "dst_volume"
     /// Where tests go until another folder is picked. Returns the length written.
     fn folder(mut out: [u8]) -> u64 = "dst_folder"
+    /// The drives to pick from: bit 0 for A:, bit 25 for Z:.
+    @target(os: "windows") fn disks() -> u64 = "dst_disks"
     /// Opens the system's own picker where Blood has none: a folder, or a file to save when `save` is 1.
     fn ask(save: u64, dir: [u8]) = "dst_ask"
     /// 0 while the picker is open or was never opened, 1 when it was dismissed, 2 when there is none, else

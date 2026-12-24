@@ -5,7 +5,7 @@ const W: f32 = 720.0
 const H: f32 = 732.0
 
 @derive(Copy, Eq)
-pub enum Msg { Toggle, Poll, Menu, CloseMenu, Size(u64), Choose, Shot, Save, Press(Pad), EndShow, Show(Table), Once(bool), DialTop(u64), Accent(u64) }
+pub enum Msg { Toggle, Poll, Menu, CloseMenu, Size(u64), Disk(u64), Choose, Shot, Save, Press(Pad), EndShow, Show(Table), Once(bool), DialTop(u64), Accent(u64) }
 
 /// File sizes on offer, in GB.
 const GB: [u64; 5] = [1, 2, 5, 10, 50]
@@ -30,6 +30,10 @@ pub struct App {
     read: u64 = 0
     progress: u64 = 0
     dir: str
+    /// Where tests go until something else is picked.
+    home: str = ""
+    /// The drive letters to pick from, as "C:"; empty where the system has none.
+    disks: Vec<str> = []
     drive: str = ""
     free: u64 = 0
     gb: u64 = 5
@@ -67,6 +71,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         put(mut v, "title", 28.0, 30.0, 300.0, 32.0, "Disk Speed Test", style(25.0, ui.FACE_LIGHT, .Left, 232))
         put(mut v, "drive", 392.0, 27.0, 300.0, 18.0, s.drive, style(13.0, ui.FACE_SEMIBOLD, .Right, 224))
         put(mut v, "free", 392.0, 45.0, 300.0, 16.0, "${s.free / 1_000_000_000} GB free", style(11.0, ui.FACE_REGULAR, .Right, 150))
+        if s.disks.len() > 0 { drive_button(mut v) }
         gauge(mut v, "write", "WRITE", 150.0, s.write, s.dial)
         gauge(mut v, "read", "READ", 570.0, s.read, s.dial)
         controls(s, mut v)
@@ -93,6 +98,19 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'b' }, ui.Mods {}, .Press(.B))
         v.key(.Char { ch: 'a' }, ui.Mods {}, .Press(.A))
         v.key(.Escape, ui.Mods {}, .EndShow)
+    }
+}
+
+/// Makes the drive's name open the settings, where another can be picked.
+fn drive_button(mut v: ui.View<Msg>) {
+    let clear: Option<ui.Color> = .Some(ui.Color.clear())
+    let hover: Option<ui.Color> = .Some(ui.Color.srgb(255, 255, 255, 0.08))
+    let look = v.style(ui.Style {
+        pad: ui.Insets.zero(), radius: 8.0, font: ui.Font.sized(1.0, ui.FACE_REGULAR), color: clear, bg: clear, hover_bg: hover, pressed_bg: hover
+    })
+    let pad = ui.Insets { left: 540.0, top: 22.0, right: 0.0, bottom: 0.0, specified: true }
+    v.row("pick", ui.Box { w: .Hug, h: .Hug, pad }) { mut v =>
+        v.button_box("open", "Choose a drive", .Fixed(162.0), .Fixed(44.0), look, .Menu)
     }
 }
 
@@ -301,8 +319,14 @@ fn settings(s: App, mut v: ui.View<Msg>) {
     v.col("sheet", ui.Box { w: .Fill, h: .Fill, pad, style: top }) { mut v =>
         let config = ui.kit.PopoverConfig { width: 296.0, max_height: 560.0, radius: 14.0, pad: 16.0, align: .Center, side: .Top, dismiss_on_outside: false }
         ui.kit.popover(mut v, "settings", true, .Dark, config, .CloseMenu) { mut v =>
+            if s.disks.len() > 0 {
+                v.text("disk", "Drive", label)
+                let on = s.disks.len()
+                for i in 0..s.disks.len() { if is_on(s.dir, s.disks[i]) { on = i } }
+                ui.kit.segments(mut v, "disks", s.disks.view_of(), on, 264.0, .Dark) { i => .Disk(i) }
+            }
             v.text("where", "Test folder", label)
-            v.text("dir", if s.dir.starts_with("/var/folders/") { "Temporary folder on ${s.drive}" } else { s.dir.clone() }, quiet)
+            v.text("dir", if s.dir.starts_with("/var/folders/") || (s.disks.len() > 0 && s.dir == s.home) { "Temporary folder on ${s.drive}" } else { s.dir.clone() }, quiet)
             ui.kit.button(mut v, "choose", "Choose folder…", ui.kit.ButtonStyle { fill: true }, .Dark, .Choose)
             v.text("size", "Test file size (GB)", label)
             let at: u64 = 0
@@ -333,6 +357,21 @@ fn recall(mut s: App) needs { Stage } {
     s.dial = std.num.min(Stage.choice(std.bytes.of_str("dial"), 1), 2u64)
     s.accent = std.num.min(Stage.choice(std.bytes.of_str("accent"), 0), 3u64)
 }
+
+fn is_on(dir: str, disk: str) -> bool { std.text.lower(dir).starts_with(std.text.lower(disk)) }
+
+/// Asked again each time the settings open, so a drive plugged in meanwhile is there.
+fn look_up_disks(mut s: App) needs { Stage } {
+    if std.os.target() is .Windows {
+        let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let there = Stage.disks()
+        s.disks = []
+        for i in 0..26u64 { if (there >> i) & 1 == 1 { s.disks.push("${letters[i..i + 1]}:") } }
+    }
+}
+
+/// Windows keeps programs from writing to the top of its own drive, so that one is tested in the temporary folder.
+fn disk_folder(s: App, disk: str) -> str { if is_on(s.home, disk) { s.home.clone() } else { "$disk\\" } }
 
 fn look_up_drive(mut s: App) needs { Stage } {
     let name: Vec<u8> = std.Vec.filled(128, 0u8)
@@ -438,6 +477,12 @@ fn poll(mut s: App, ctl: Ctl, notes: std.sync.Channel<Note>) {
     if s.running { s.progress = ctl.progress.load(.Acquire) }
 }
 
+test "each drive is tested where programs may write" {
+    let s = App { dir: "", home: "c:\\Users\\me\\Temp\\" }
+    assert disk_folder(s, "C:") == s.home && disk_folder(s, "D:") == "D:\\"
+    assert is_on(s.home, "C:") && !is_on("\\\\server\\share", "C:")
+}
+
 test "another folder clears the results, and a late note cannot bring them back" {
     provide { Stage } {
         let s = App { dir: "/nowhere", job: 3, running: true }
@@ -501,8 +546,10 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
     let first: Vec<u8> = std.Vec.filled(4096, 0u8)
     let first_len = Stage.folder(mut first.items.slice_mut(0, 4096))
     let s = App { dir: std.text.from_utf8_slice(first.view_of()[0..first_len]) ?? "/tmp" }
+    s.home = s.dir.clone()
     recall(mut s)
     look_up_drive(mut s)
+    look_up_disks(mut s)
     let pid = std.sys.Process.pid()
     let calm = Stage.calm() == 1
     // DISKSPEED_SHOT=out.png runs a short test, saves a picture, prints the speeds and quits.
@@ -534,7 +581,7 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
                 .EndShow => {}
                 .Toggle => if s.running { stop(mut s, ctl) } else { start(mut s, ctl, jobs, pid); ripple = s.running }
                 .Poll => { poll(mut s, ctl, notes); take_answer(mut s, ctl, host) }
-                .Menu => s.menu = !s.menu
+                .Menu => { s.menu = !s.menu; if s.menu { look_up_disks(mut s) } }
                 .CloseMenu => s.menu = false
                 .Size(gb) => { stop(mut s, ctl); s.gb = gb; Stage.remember(std.bytes.of_str("gb"), gb) }
                 .Once(on) => { stop(mut s, ctl); s.once = on; Stage.remember(std.bytes.of_str("once"), if on { 1 } else { 0 }) }
@@ -544,6 +591,7 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
                     s.table = table
                     for i in 0..TABLES.len() { if TABLES[i] == table { Stage.remember(std.bytes.of_str("table"), i) } }
                 }
+                .Disk(i) => if i < s.disks.len() { let dir = disk_folder(s, s.disks[i]); use_folder(mut s, ctl, dir) }
                 .Choose => {
                     stop(mut s, ctl)
                     let opts = ui.desktop.OpenFileOptions {

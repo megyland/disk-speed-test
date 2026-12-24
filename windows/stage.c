@@ -699,6 +699,16 @@ uint64_t dst_folder(uint8_t *out, size_t cap) {
     return GetTempPathW(MAX_PATH + 1, dir) ? narrow(dir, out, cap) : 0;
 }
 
+// Only looks at the letters, so a network drive that has gone away cannot hold it up.
+uint64_t dst_disks(void) {
+    uint64_t there = GetLogicalDrives();
+    for (int i = 0; i < 26; i++) {
+        UINT kind = GetDriveTypeW((wchar_t[]){(wchar_t)(L'A' + i), L':', L'\\', 0});
+        if (kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE && kind != DRIVE_REMOTE && kind != DRIVE_RAMDISK) there &= ~(1ull << i);
+    }
+    return there;
+}
+
 // Blood has its own pickers on Windows.
 void dst_ask(uint64_t save, const uint8_t *dir, size_t n) { (void)save; (void)dir; (void)n; }
 uint64_t dst_answer(uint8_t *out, size_t cap) { (void)out; (void)cap; return 1; }

@@ -24,6 +24,7 @@ That needs Blood, LLVM 19 or later, the Visual Studio C++ tools with any Windows
 `cargo install naga-cli --version 23.0.0 --locked`, which turns the WGSL shaders into HLSL. The first run
 also downloads an older SDK from nuget.org into `windows/gen`; `windows/setup.ps1` says why. It uses HDR when
 the display has it on. The program is not signed, so Windows asks before the first run.
+Click the drive's name to pick another drive.
 
 Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S saves a picture (Ctrl on Linux and Windows).
 
