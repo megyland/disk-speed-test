@@ -54,7 +54,7 @@ pub struct Anim {
 pub struct StepAbi { priv tag: u8 }
 
 pub extern service Stage {
-    /// Puts the stage under the window's own content. Returns 0 until the window exists.
+    /// Puts the stage under the window's own content, at the window's `ui_scale`. Returns 0 until the window exists.
     fn attach(host: u64, step: std.ffi.CFn<StepAbi>) -> u64 = "dst_attach"
     @c_symbol("dst_step")
     fn step_fn() -> std.ffi.CFn<StepAbi>

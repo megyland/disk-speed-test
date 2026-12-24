@@ -3,6 +3,8 @@ namespace diskspeed
 
 const W: f32 = 720.0
 const H: f32 = 732.0
+/// Room for the title bar, in points.
+const TITLE: f32 = 40.0
 
 @derive(Copy, Eq)
 pub enum Msg { Toggle, Poll, Menu, CloseMenu, Size(u64), Disk(u64), Choose, Shot, Save, Press(Pad), EndShow, Show(Table), Once(bool), DialTop(u64), Accent(u64) }
@@ -540,6 +542,20 @@ fn target(s: App, calm: bool, ripple: bool) -> Target {
     t
 }
 
+/// Thousandths the window is drawn at, so all of it fits in `room` points of screen height. Blood stops at 750.
+fn fit(room: f32) -> u64 {
+    let k = (room - TITLE) / H
+    if k >= 1.0 { 1000 } else if k <= 0.75 { 750 } else { (k * 1000.0).to_u64() }
+}
+
+test "the window shrinks only on screens too small for it" {
+    assert fit(1040.0) == 1000 && fit(772.0) == 1000
+    // A 1080p laptop at 150%, less the taskbar.
+    let k = fit(672.0)
+    assert k > 750 && k < 1000 && H * k.to_f32() / 1000.0 + TITLE <= 672.0
+    assert fit(0.0) == 750
+}
+
 fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Note>)
     needs { ui.WindowHost, ui.desktop.Host, Stage, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
 {
@@ -618,6 +634,9 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
     ) {
         if host == 0 && r.is_open(ui.app.MAIN) {
             host = r.window_handle(ui.app.MAIN)
+            let _ = r.with_window(ui.app.MAIN) { mut w =>
+                if w.window_display() is .Some(screen) { let _ = w.set_ui_scale(fit(std.simd.f32x4.to_array(screen.visible)[3u64])) }
+            }
             let _ = Stage.attach(host, Stage.step_fn())
             Stage.script(std.bytes.of_str(script()))
             Stage.set(target(s, calm, false))

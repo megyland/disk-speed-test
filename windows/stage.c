@@ -16,6 +16,7 @@
 #include <winternl.h>
 
 extern void *ui_win_hwnd_for_host(uint64_t host);
+extern float blood_ui_ui_scale(uint64_t host); // Below 1 on screens too small for the window.
 extern uint64_t blood_ui_gpu_fence(uint64_t host, uint64_t token);
 // Documented, but missing from winternl.h.
 extern NTSTATUS NTAPI NtQueryInformationFile(HANDLE f, IO_STATUS_BLOCK *io, void *out, ULONG size, FILE_INFORMATION_CLASS what);
@@ -163,7 +164,7 @@ static UINT g_corners;
 static bool g_settled;
 
 static bool is_showing(void) { return g_anim.show.clock > 0; }
-static float scale(void) { return (float)GetDpiForWindow(g_hwnd) / 96; }
+static float scale(void) { return (float)GetDpiForWindow(g_hwnd) / 96 * blood_ui_ui_scale(g_host); }
 
 // MARK: drawing
 
@@ -651,6 +652,16 @@ uint64_t dst_attach(uint64_t host, StepFn step) {
     // The layout is fixed, like the original's.
     SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
     SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    // Windows cut the window off at the screen's edge when it opened, before Blood shrank the contents.
+    if (blood_ui_ui_scale(host) < 1) {
+        RECT want = {0, 0, lroundf(720 * scale()), lroundf(732 * scale())};
+        MONITORINFO mon = {.cbSize = sizeof mon};
+        AdjustWindowRectExForDpi(&want, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE), GetDpiForWindow(hwnd));
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mon);
+        LONG w = want.right - want.left, h = want.bottom - want.top;
+        SetWindowPos(hwnd, NULL, (mon.rcWork.left + mon.rcWork.right - w) / 2, max(mon.rcWork.top, (mon.rcWork.top + mon.rcWork.bottom - h) / 2), w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     // The title bar continues the panel's top edge, and nothing lies behind the stage but the desktop.
     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &(COLORREF){RGB(38, 38, 38)}, sizeof(COLORREF));
     DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &(int){DWMSBT_NONE}, sizeof(int));

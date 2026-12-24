@@ -7,6 +7,7 @@
 #include <time.h>
 #include "stage.h"
 
+extern float blood_ui_ui_scale(uint64_t host); // Below 1 on screens too small for the window.
 extern uint64_t blood_ui_read_pixels(uint64_t host, uint8_t *dst, uint64_t cap);
 
 static const char SHADER[] = {
@@ -76,7 +77,8 @@ static NSString *g_script; // The easter egg's words, one a line.
         DstStage *s = me;
         if (s && e.window == s.window) {
             NSPoint p = [s convertPoint:e.locationInWindow fromView:nil];
-            move_mouse(&g_anim, (float)p.x, (float)(s.bounds.size.height - p.y));
+            float k = blood_ui_ui_scale(s.host);
+            move_mouse(&g_anim, (float)p.x / k, (float)(s.bounds.size.height - p.y) / k);
             if (e.type == NSEventTypeLeftMouseDown) g_anim.down = 1;
             if (e.type == NSEventTypeLeftMouseUp) g_anim.down = 0;
             [s wake];
@@ -96,8 +98,9 @@ static NSString *g_script; // The easter egg's words, one a line.
 - (void)resize {
     NSSize px = [self convertSizeToBacking:self.bounds.size];
     ((CAMetalLayer *)self.layer).drawableSize = CGSizeMake(px.width, px.height);
-    g_anim.w = (float)self.bounds.size.width;
-    g_anim.h = (float)self.bounds.size.height;
+    float k = blood_ui_ui_scale(self.host);
+    g_anim.w = (float)self.bounds.size.width / k;
+    g_anim.h = (float)self.bounds.size.height / k;
 }
 
 - (void)wake {
@@ -351,7 +354,8 @@ static NSString *g_script; // The easter egg's words, one a line.
     id<CAMetalDrawable> d = _over ? [(CAMetalLayer *)_over.contentView.layer nextDrawable] : nil;
     if (d) {
         NSRect me = self.window.frame, at = _over.frame;
-        float view[4] = {(float)(me.origin.x - at.origin.x), (float)(NSMaxY(at) - NSMaxY(me)), (float)at.size.width, (float)at.size.height};
+        float k = blood_ui_ui_scale(self.host);
+        float view[4] = {(float)(me.origin.x - at.origin.x) / k, (float)(NSMaxY(at) - NSMaxY(me)) / k, (float)at.size.width / k, (float)at.size.height / k};
         [self glassTo:d.texture view:view buffer:cb];
         [cb presentDrawable:d];
     }
@@ -387,11 +391,14 @@ uint64_t dst_attach(uint64_t host, StepFn step) {
             // The layout is fixed, like the original's.
             win.styleMask &= ~NSWindowStyleMaskResizable;
             win.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
+            // Blood shrinks the contents; the window has to follow.
+            float k = blood_ui_ui_scale(host);
+            if (k < 1) { [win setContentSize:NSMakeSize(720 * k, 732 * k)]; [win center]; }
             DstStage *s = [[DstStage alloc] initWithFrame:win.contentView.bounds];
+            s.host = host;
             s.wantsLayer = YES;
             [win.contentView addSubview:s positioned:NSWindowBelow relativeTo:v];
             if (![s start]) { [s removeFromSuperview]; return 0; }
-            s.host = host;
             g_stage = s;
             return 1;
         }
