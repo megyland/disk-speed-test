@@ -580,7 +580,7 @@ static void frame(void) {
     // Minimized: look again in a while instead of drawing frames nobody sees.
     if (!g_hwnd) return;
     if (IsIconic(g_hwnd) || !GetClientRect(g_hwnd, &r) || r.right <= 0 || r.bottom <= 0) { SetTimer(g_ear, 1, 250, NULL); return; }
-    if (!make_all() || !size_layer(&g_main, (UINT)r.right, (UINT)r.bottom)) { drop_all(); SetTimer(g_ear, 1, 1000, NULL); return; }
+    if (!make_all() || !size_layer(&g_main, (UINT)r.right, (UINT)r.bottom)) { close_show(); drop_all(); SetTimer(g_ear, 1, 1000, NULL); return; }
     g_anim.w = (float)r.right / scale();
     g_anim.h = (float)r.bottom / scale();
     if (g_look) look_at_display();

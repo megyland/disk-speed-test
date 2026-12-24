@@ -1,51 +1,80 @@
 # Disk Speed Test
 
-A remake of the classic disk speed test, written in [Blood](https://blood-lang.org).
+How fast is this drive, and what is that good for? A modern remake of the classic disk speed test for Mac,
+Windows and Linux, written in [Blood](https://blood-lang.org).
+
+<p align="center"><img src="docs/video.webp" width="640" alt="Two dials showing 5425 MB/s write and 4624 MB/s read, above a table of video formats the drive can keep up with"></p>
+
+- **Honest numbers.** Reads and writes go straight to the drive, past the cache in memory, and the app says so when a drive won't allow that.
+- **Alive.** Needles, glow and tables move at your display's own pace, and the accents go past white on an HDR screen (Mac and Windows).
+- **Three views.** *Video* shows which formats the drive keeps up with, *Everyday* how long copies take, *Drive* how steady and how quick it is.
+- **Easy on the drive.** Repeating stops by itself after 3 minutes, and the test file removes itself even after a crash, wherever the file system allows it.
+
+| Everyday | Drive |
+|---|---|
+| <img src="docs/everyday.webp" alt="Copy times for this drive next to a SATA SSD and a hard drive"> | <img src="docs/drive.webp" alt="A graph of write and read speed across the test file, and random access figures"> |
+
+## Use it
+
+Press the button, or Space, to start and stop. The gear holds the rest: folder, file size, repeat or once,
+the dial's range and the accent color. On Windows, click the drive's name to pick another drive.
+
+| Keys | |
+|---|---|
+| Space | Start and stop |
+| Cmd+1, 2, 3 | Video, Everyday, Drive |
+| Cmd+, | Settings |
+| Cmd+S | Save a picture |
+
+It is Ctrl instead of Cmd on Windows and Linux.
+
+## Build it
+
+All three need Blood 0.0.22. `.github/workflows/build.yml` lists every step, and runs them on each push. It
+builds the Mac app only when started by hand or for a version tag, because Mac minutes cost more.
+
+**Mac**
 
     ./bundle.sh      # builds "build/Disk Speed Test.app"
     blood test
 
-On Linux (Wayland or X11, with a Vulkan driver):
-
-    ./linux/bundle.sh                       # builds build/disk-speed-test-linux-<arch>.tar.gz
-    BLOOD_CC="$PWD/linux/cc" blood test
-
-`.github/workflows/build.yml` lists what that needs, and builds it on every push. It builds the Mac app
-only when started by hand or for a version tag, because Mac minutes cost more. Folder and save
-pickers come from `zenity` or `kdialog`. There is no HDR on Linux, and pieces of anything that breaks
-stay inside the window.
-
-On Windows 10 or 11, in PowerShell 7:
+**Windows 10 or 11**, in PowerShell 7
 
     ./windows/bundle.ps1                    # builds build/disk-speed-test-windows-x86_64.zip
     . ./windows/setup.ps1; blood test
 
-That needs Blood, LLVM 19 or later, the Visual Studio C++ tools with any Windows SDK, and
+That needs LLVM 19 or later, the Visual Studio C++ tools with any Windows SDK, and
 `cargo install naga-cli --version 23.0.0 --locked`, which turns the WGSL shaders into HLSL. The first run
-also downloads an older SDK from nuget.org into `windows/gen`; `windows/setup.ps1` says why. It uses HDR when
-the display has it on. The program is not signed, so Windows asks before the first run.
-Click the drive's name to pick another drive.
+also downloads an older SDK from nuget.org into `windows/gen`; `windows/setup.ps1` says why. The program is
+not signed, so Windows asks before the first run.
 
-Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S saves a picture (Ctrl on Linux and Windows).
+**Linux**, on Wayland or X11 with a Vulkan driver
+
+    ./linux/bundle.sh                       # builds build/disk-speed-test-linux-<arch>.tar.gz
+    BLOOD_CC="$PWD/linux/cc" blood test
+
+Folder and save pickers come from `zenity` or `kdialog`. There is no HDR on Linux.
+
+## What the numbers mean
+
+- Codec rates are estimates: Blackmagic RAW at 5:1, ProRes 422 HQ at Apple's published target rate, H.265 at 200 Mb/s for UHD60.
+- Everyday compares with typical large-file speeds: 520/550 MB/s for a SATA SSD, 180 MB/s for a hard drive.
+- Copy times assume the measured speed holds. Many SSDs slow down once their fast cache is full; a 50 GB test shows whether yours does.
+- Random figures are one access at a time (queue depth 1), so they are lower than the numbers on a box.
+- "Cached: speeds may be too high" means the drive's file system would not let the test skip the cache in memory.
+
+## What is where
 
 | File | What it does |
 |---|---|
+| `main.blood` | Window, text, settings |
 | `engine.blood` | Uncached writes and reads, on their own thread |
-| `formats.blood` | Codec data rates behind both tables, and the dial scale |
+| `formats.blood` | Codec data rates behind the video tables, and the dial scale |
+| `tables.blood` | The Everyday and Drive tables |
 | `stage.blood` | Needle springs, glow and table cascade, stepped on every display refresh |
 | `stage.m`, `stage.metal` | The HDR layer that draws them on a Mac |
 | `linux/stage.c`, `stage.wgsl` | The same picture on Linux, drawn under Blood's text |
 | `windows/stage.c`, `windows/stage.wgsl` | The Linux shaders on Windows, in HDR, and its uncached files |
 | `stage.h` | What they share |
-| `tables.blood` | The Everyday and Drive tables |
-| `main.blood` | Window, text, settings |
 | `show.blood`, `show.metal`, `show.wgsl` | Nothing to see here |
 | `icon.m`, `icon.sh` | Redraws `AppIcon.icns` from the same dial shader |
-
-Codec rates are estimates: Blackmagic RAW at 5:1, ProRes 422 HQ at Apple's published target rate,
-H.265 at 200 Mb/s for UHD60.
-
-Everyday compares with typical large-file speeds: 520/550 MB/s for a SATA SSD, 180 MB/s for a hard drive.
-Copy times assume the measured speed holds; run a 50 GB test to see whether it does.
-"Cached: speeds may be too high" means the drive's file system would not let the test skip the cache in memory.
-Random figures are one access at a time (queue depth 1), so they are lower than the numbers on a box.
