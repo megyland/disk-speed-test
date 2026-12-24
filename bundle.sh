@@ -1,12 +1,13 @@
 #!/bin/sh
-# Builds "Disk Speed Test.app" into build/.
+# Builds "Disk Speed Test.app" into build/, and a zip of it to hand out.
 set -eu
 cd "$(dirname "$0")"
 app="build/Disk Speed Test.app"
+version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp AppIcon.icns "$app/Contents/Resources/"
 blood build -o "$app/Contents/MacOS/diskspeed"
-cat > "$app/Contents/Info.plist" <<'P'
+cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -15,7 +16,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>diskspeed</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSRemovableVolumesUsageDescription</key><string>Measures the speed of the drive you pick.</string>
@@ -23,4 +24,5 @@ cat > "$app/Contents/Info.plist" <<'P'
 </dict></plist>
 P
 codesign --force --sign - "$app"
+ditto -c -k --keepParent "$app" build/disk-speed-test-mac-arm64.zip
 echo "$app"

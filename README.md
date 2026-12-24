@@ -14,6 +14,11 @@ Windows and Linux, written in [Blood](https://blood-lang.org).
 |---|---|
 | <img src="docs/everyday.webp" alt="Copy times for this drive next to a SATA SSD and a hard drive"> | <img src="docs/drive.webp" alt="A graph of write and read speed across the test file, and random access figures"> |
 
+## Get it
+
+[Download the latest version](https://github.com/megyland/disk-speed-test/releases/latest) for Mac (Apple silicon),
+Windows or Linux. The page says how to open it the first time.
+
 ## Use it
 
 Press the button, or Space, to start and stop. The gear holds the rest: folder, file size, repeat or once,
@@ -54,6 +59,12 @@ not signed, so Windows asks before the first run.
     BLOOD_CC="$PWD/linux/cc" blood test
 
 Folder and save pickers come from `zenity` or `kdialog`. There is no HDR on Linux.
+
+**A new release:** change `version` in `package.blood`, commit, then
+
+    git tag v0.2.0 && git push origin main v0.2.0
+
+GitHub builds and tests all three, and publishes them only if every one passes.
 
 ## What the numbers mean
 
