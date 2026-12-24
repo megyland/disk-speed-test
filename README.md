@@ -15,7 +15,16 @@ only when started by hand or for a version tag, because Mac minutes cost more. F
 pickers come from `zenity` or `kdialog`. There is no HDR on Linux, and pieces of anything that breaks
 stay inside the window.
 
-Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S saves a picture (Ctrl on Linux).
+On Windows 10 or 11, in PowerShell 7:
+
+    ./windows/bundle.ps1                    # builds build/disk-speed-test-windows-x86_64.zip
+    . ./windows/setup.ps1; blood test
+
+That needs Blood, LLVM 19 or later, the Visual Studio C++ tools, Windows SDK 10.0.22621 and
+`cargo install naga-cli --version 23.0.0 --locked`, which turns the WGSL shaders into HLSL. It uses HDR
+when the display has it on. The program is not signed, so Windows asks before the first run.
+
+Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S saves a picture (Ctrl on Linux and Windows).
 
 | File | What it does |
 |---|---|
@@ -24,7 +33,8 @@ Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S sav
 | `stage.blood` | Needle springs, glow and table cascade, stepped on every display refresh |
 | `stage.m`, `stage.metal` | The HDR layer that draws them on a Mac |
 | `linux/stage.c`, `stage.wgsl` | The same picture on Linux, drawn under Blood's text |
-| `stage.h` | What both share |
+| `windows/stage.c`, `windows/stage.wgsl` | The Linux shaders on Windows, in HDR, and its uncached files |
+| `stage.h` | What they share |
 | `tables.blood` | The Everyday and Drive tables |
 | `main.blood` | Window, text, settings |
 | `show.blood`, `show.metal`, `show.wgsl` | Nothing to see here |

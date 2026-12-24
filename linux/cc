@@ -17,4 +17,6 @@ if [ $# -gt 1 ] && [ "$link" ]; then
         set -- "$@" "-Wl,--wrap=$f"
     done
 fi
+# package.blood may not say this: Blood 0.0.22 refuses `$ORIGIN` there.
+[ $# -gt 1 ] && [ "$link" ] && set -- "$@" '-Wl,-rpath,$ORIGIN'
 exec "${CLANG:-clang}" "$@"

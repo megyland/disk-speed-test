@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  BLOOD: 0.0.20
+  BLOOD: 0.0.22
   WGPU: v29.0.1.1
 jobs:
   linux:
@@ -24,7 +24,7 @@ jobs:
           curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
           curl -fsSLO "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU/wgpu-linux-x86_64-release.zip"
           sha256sum -c <<S
-          84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7  blood-$BLOOD-linux-x86_64.tar.gz
+          f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  blood-$BLOOD-linux-x86_64.tar.gz
           95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  wgpu-linux-x86_64-release.zip
           S
           tar xzf blood-*.tar.gz -C "$HOME/blood"
@@ -50,6 +50,38 @@ jobs:
           path: |
             build/*.tar.gz
             build/linux.png
+  windows:
+    # Not windows-2025: windows/setup.ps1 needs SDK 22621, which only this image has.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood and naga
+        run: |
+          $zip = "blood-$env:BLOOD-windows-x86_64.zip"
+          curl.exe -fsSLo "$env:RUNNER_TEMP\$zip" "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/$zip"
+          if ((Get-FileHash "$env:RUNNER_TEMP\$zip").Hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") { throw "wrong checksum" }
+          Expand-Archive "$env:RUNNER_TEMP\$zip" "$env:RUNNER_TEMP\blood"
+          (Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe).DirectoryName >> $env:GITHUB_PATH
+          cargo install naga-cli --version 23.0.0 --locked
+      - name: Build
+        run: ./windows/bundle.ps1
+      - name: Test
+        run: |
+          . ./windows/setup.ps1
+          blood test
+      - name: Run it for real
+        run: |
+          $env:DISKSPEED_SHOT = "$PWD\build\windows.png"
+          $app = Start-Process "build\disk-speed-test-windows-x86_64\Disk Speed Test.exe" -PassThru
+          if (-not $app.WaitForExit(60000)) { $app.Kill(); throw "it did not finish" }
+          if (-not (Test-Path build\windows.png)) { throw "no picture" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: disk-speed-test-windows-x86_64
+          path: |
+            build/*.zip
+            build/windows.png
   # Mac minutes cost ten times as much, so only when started by hand or for a version tag.
   mac:
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
@@ -61,7 +93,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/get" "$HOME/blood" && cd "$RUNNER_TEMP/get"
           curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-macos-arm64.tar.gz"
-          echo "37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92  blood-$BLOOD-macos-arm64.tar.gz" | shasum -a 256 -c
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood-$BLOOD-macos-arm64.tar.gz" | shasum -a 256 -c
           tar xzf blood-*.tar.gz -C "$HOME/blood"
           echo "$HOME/blood" >> "$GITHUB_PATH"
       - name: Build

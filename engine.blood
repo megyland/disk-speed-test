@@ -95,18 +95,35 @@ fn fill_noise(mut buf: [u8]) {
     }
 }
 
+/// Opens a new test file. Unlinked while open, so even a crash leaves nothing behind; false when the file
+/// system refuses that until close.
+fn create(path: str) -> (i32, bool) needs { std.os.Libc, Page } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let fd = Page.create(std.bytes.of_str(path))
+        if fd < 0 { fail std.os.Errno { code: (0 - fd).to_i32() } }
+        return (fd.to_i32(), true)
+    }
+    let flags = std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
+    let file = std.os.open(path, flags, 384u32)?
+    let gone = (try std.os.Libc.unlink(path)).is_ok()
+    (std.os.into_raw(move file), gone)
+}
+
+fn discard(path: str, fd: i32, gone: bool) needs { std.os.Libc, Page } {
+    if std.os.target() is .Windows {
+        Page.close(fd.to_u64())
+        return
+    }
+    std.os.close_quiet(std.os.from_raw(fd))
+    if !gone { let _ = try std.os.Libc.unlink(path) }
+}
+
 fn run_job(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, mut buf: [u8])
     needs { std.os.Libc, std.os.FdAtSys, std.sys.Clock, Page } fails { std.os.Errno }
 {
     if ctl.want.load(.Acquire) != job.id { return }
-    let flags = std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
-    let file = std.os.open(job.path, flags, 384u32)?
-    let fd = file.borrow().raw_fd()
-    // Unlinked while open, so even a crash leaves nothing behind. Some file systems refuse until close,
-    // which comes first at the end: defers run last to first.
-    let gone = (try std.os.Libc.unlink(job.path)).is_ok()
-    defer { if !gone { let _ = try std.os.Libc.unlink(job.path) } }
-    defer std.os.close_quiet(move file)
+    let (fd, gone) = create(job.path)?
+    defer discard(job.path, fd, gone)
     if Page.direct(fd.to_u64()) == 0 { note(notes, job, CACHED, 1) }
     let began = std.sys.Clock.now()
     let poked = false
@@ -130,7 +147,7 @@ fn run_job(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, mut buf: [u8])
 
 /// Moves up to `total` bytes from the start of the file and returns how many.
 fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8], kind: u32, total: u64) -> u64
-    needs { std.os.Libc, std.os.FdAtSys, std.sys.Clock } fails { std.os.Errno }
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Clock, Page } fails { std.os.Errno }
 {
     if total == 0 || ctl.want.load(.Acquire) != job.id { return 0 }
     ctl.progress.store(0u64, .Release)
@@ -176,14 +193,19 @@ fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
     done
 }
 
-fn move_bytes(fd: i32, mut buf: [u8], kind: u32, at: u64) -> i64 needs { std.os.Libc, std.os.FdAtSys } fails { std.os.Errno } {
+fn move_bytes(fd: i32, mut buf: [u8], kind: u32, at: u64) -> i64 needs { std.os.Libc, std.os.FdAtSys, Page } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let n = Page.move_bytes(fd.to_u64(), mut buf, at, if kind == WRITING { 1 } else { 0 })
+        if n < 0 { fail std.os.Errno { code: (0 - n).to_i32() } }
+        return n
+    }
     if kind == WRITING { std.os.FdAtSys.pwrite(fd, buf, at.to_i64())? } else { std.os.Libc.pread(fd, mut buf, at.to_i64())? }
 }
 
 /// Random single accesses inside the first `size` bytes: what opening apps and small files feels like.
 @overflow(wrap)
 fn poke(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8], kind: u32, size: u64)
-    needs { std.os.Libc, std.os.FdAtSys, std.sys.Clock } fails { std.os.Errno }
+    needs { std.os.Libc, std.os.FdAtSys, std.sys.Clock, Page } fails { std.os.Errno }
 {
     ctl.phase.store(POKING, .Release)
     let dice: u64 = 0x9E3779B97F4A7C15
@@ -231,26 +253,25 @@ test "kbs is decimal" {
 }
 
 test "a pass writes real data, reads it all back and leaves no file" {
-    provide { std.os.Libc, std.os.FdAtSys, std.sys.Host } {
+    provide { std.os.Libc, std.os.FdAtSys, std.sys.Host, Page } {
         let dir = std.r#test.TempDir.with_prefix("diskspeed")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let path = dir.join("t.tmp")?
         let ctl = Ctl.new()
         ctl.want.store(1u64, .Release)
-        let job = Job { id: 1, path: path.clone(), bytes: 3_000_000, repeat_ns: 0 }
+        let job = Job { id: 1, path: path.clone(), bytes: 3_145_728, repeat_ns: 0 }
         let notes = std.sync.Channel.new<Note>(0)
         defer std.sync.Channel.release(move notes)
-        let file = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, 384u32)?
-        defer std.os.close_quiet(move file)
-        let fd = file.borrow().raw_fd()
-        let _ = std.os.Libc.unlink(path)?
-        let buf: Vec<u8> = std.Vec.filled(1_048_576, 7u8)
-        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), WRITING, job.bytes)? == 3_000_000
-        fill_noise(mut buf.items.slice_mut(0, 1_048_576))
-        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), READING, job.bytes)? == 3_000_000
-        assert buf[0] == 7 && buf[999_999] == 7
+        let (fd, gone) = create(path)?
+        defer discard(path, fd, gone)
+        let buf: Vec<u8> = std.Vec.filled(1_048_576 + PAGE, 7u8)
+        let skip = Page.misalign(buf.view_of())
+        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(skip, skip + 1_048_576), WRITING, job.bytes)? == job.bytes
+        fill_noise(mut buf.items.slice_mut(skip, skip + 1_048_576))
+        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(skip, skip + 1_048_576), READING, job.bytes)? == job.bytes
+        assert buf[skip] == 7 && buf[skip + 999_999] == 7
         assert !std.sys.Fs.exists(path)?
-        poke(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), READING, job.bytes)?
+        poke(ctl, notes, job, fd, mut buf.items.slice_mut(skip, skip + 1_048_576), READING, job.bytes)?
         let seen: [u64; 144] = [0; 144]
         while notes.try_recv() is .Ok(x) { seen[x.at] = x.v }
         assert seen[WRITE_SPEED] > 0 && seen[READ_SPEED] > 0
@@ -260,7 +281,7 @@ test "a pass writes real data, reads it all back and leaves no file" {
         for i in 1..4u64 { assert seen[stat(REPLY, true, i)] <= seen[stat(REPLY, true, i + 1)] }
         // A stopped job moves nothing.
         ctl.want.store(0u64, .Release)
-        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), WRITING, job.bytes)? == 0
+        assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(skip, skip + 1_048_576), WRITING, job.bytes)? == 0
     }
 }
 

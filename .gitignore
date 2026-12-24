@@ -8,3 +8,4 @@
 *.obj
 /diskspeed
 /build/
+/windows/gen/

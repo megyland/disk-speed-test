@@ -1,4 +1,4 @@
-/// Everything that moves under the text: Blood owns the physics, `stage.m` (Mac) or `linux/stage.c` draws it.
+/// Everything that moves under the text: Blood owns the physics, `stage.m`, `linux/stage.c` or `windows/stage.c` draws it.
 namespace diskspeed
 
 pub const CELLS: u64 = 84
@@ -86,6 +86,12 @@ pub shareable extern service Page {
     fn direct(fd: u64) -> u64 = "dst_direct"
     /// Waits until everything written is on the drive, and drops cached copies.
     fn settle(fd: u64) -> u64 = "dst_settle"
+    /// Opens a new test file that skips the cache and vanishes with its last handle, both of which Windows
+    /// only offers at that moment. Returns what the calls here take as `fd`, or minus the `errno`.
+    @target(os: "windows") fn create(path: [u8]) -> i64 = "dst_create"
+    /// Reads into `buf`, or writes it when `writing` is 1. Returns the bytes moved, or minus the `errno`.
+    @target(os: "windows") fn move_bytes(fd: u64, mut buf: [u8], at: u64, writing: u64) -> i64 = "dst_move"
+    @target(os: "windows") fn close(fd: u64) = "dst_close"
 }
 
 /// Moves `x` toward `to` and lands exactly.

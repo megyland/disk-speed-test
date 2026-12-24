@@ -21,7 +21,15 @@ Package {
             include_dirs: ["."]
             c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/local/include"]
             libs: ["m", "wgpu_native", "wayland-client", "xkbcommon", "xcb", "xcb-randr", "harfbuzz", "fontconfig", "freetype", "png16"]
-            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,$$ORIGIN"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
+        // Needs windows/setup.ps1, which makes the shaders in windows/gen.
+        // libvcruntime puts the C runtime in the program: Windows does not come with vcruntime140.dll.
+        windows: Link {
+            c_sources: ["windows/stage.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["d3d11", "d3d12", "dxgi", "dxguid", "dwmapi", "user32", "gdi32", "shell32", "advapi32", "ole32", "windowscodecs", "ntdll", "libvcruntime"]
         }
     }
 }
