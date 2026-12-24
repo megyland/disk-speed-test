@@ -10,7 +10,8 @@ On Linux (Wayland or X11, with a Vulkan driver):
     ./linux/bundle.sh                       # builds build/disk-speed-test-linux-<arch>.tar.gz
     BLOOD_CC="$PWD/linux/cc" blood test
 
-`.github/workflows/build.yml` lists what that needs, and builds it on every push. Folder and save
+`.github/workflows/build.yml` lists what that needs, and builds it on every push. It builds the Mac app
+only when started by hand or for a version tag, because Mac minutes cost more. Folder and save
 pickers come from `zenity` or `kdialog`. There is no HDR on Linux, and pieces of anything that breaks
 stay inside the window.
 
@@ -34,4 +35,5 @@ H.265 at 200 Mb/s for UHD60.
 
 Everyday compares with typical large-file speeds: 520/550 MB/s for a SATA SSD, 180 MB/s for a hard drive.
 Copy times assume the measured speed holds; run a 50 GB test to see whether it does.
+"Cached: speeds may be too high" means the drive's file system would not let the test skip the cache in memory.
 Random figures are one access at a time (queue depth 1), so they are lower than the numbers on a box.

@@ -155,7 +155,7 @@ fn count_text(n: u64) -> str { if n < 10_000 { "$n" } else { "${n / 1000}K" } }
 fn wait_text(ns: u64) -> str {
     if ns < 999_500 { return "${std.num.max((ns + 500) / 1000, 1u64)} µs" }
     if ns < 9_950_000 { return "${(ns + 50_000) / 1_000_000}.${(ns + 50_000) / 100_000 % 10} ms" }
-    if ns < 1_000_000_000 { "${(ns + 500_000) / 1_000_000} ms" } else { "${ns / 1_000_000_000} s" }
+    if ns < 999_500_000 { "${(ns + 500_000) / 1_000_000} ms" } else { "${(ns + 500_000_000) / 1_000_000_000} s" }
 }
 
 /// A duration in at most six characters: 0.4 s, 38 s, 5m 20s, 2h 05m, 3 days.
@@ -203,6 +203,7 @@ test "waits read naturally" {
     assert wait_text(1_240_000) == "1.2 ms"
     assert wait_text(9_960_000) == "10 ms"
     assert wait_text(45_000_000) == "45 ms"
+    assert wait_text(999_600_000) == "1 s"
 }
 
 test "steadiness comes from the graph, and nothing shows before it is measured" {

@@ -2,6 +2,12 @@
 # Adds Disk Speed Test to your applications menu. It keeps running from this folder.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+case $here in
+    *[\"\$\`\\%]*)
+        echo 'Move this folder first: a menu entry cannot open a path with one of these: " $ ` \ %' >&2
+        exit 1
+        ;;
+esac
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$apps"
 cat > "$apps/diskspeed.desktop" <<D

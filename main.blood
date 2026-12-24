@@ -41,6 +41,8 @@ pub struct App {
     stats: [u64; 140] = [0; 140]
     menu: bool = false
     note: str = ""
+    /// The system could not keep its cache out of the way of this test.
+    cached: bool = false
     /// The system's picker is open: for a folder, or for where to save a picture.
     asking: Option<Ask> = .None
     /// How much of the easter egg's code has been typed.
@@ -134,9 +136,11 @@ fn controls(s: App, mut v: ui.View<Msg>) {
     }
     put(mut v, "small", 300.0, 212.0, 120.0, 14.0, "SPEED TEST", style(9.5, ui.FACE_SEMIBOLD, .Center, 165))
     put(mut v, "big", 300.0, 225.0, 120.0, 26.0, if s.running { "STOP" } else { "START" }, style(21.0, ui.FACE_BOLD, .Center, 245))
-    let bad = s.note.len() > 0
-    let status = if bad {
+    let bad = s.note.len() > 0 || s.cached
+    let status = if s.note.len() > 0 {
         s.note.clone()
+    } else if s.cached {
+        "Cached: speeds may be too high"
     } else if s.phase == WRITING {
         "Writing ${s.gb} GB"
     } else if s.phase == READING {
@@ -306,7 +310,8 @@ fn settings(s: App, mut v: ui.View<Msg>) {
             ui.kit.segments(mut v, "gb", ["1", "2", "5", "10", "50"], at, 264.0, .Dark) { i => .Size(GB[i]) }
             if s.gb * 1_000_000_000 >= BIG { v.text("wear", "Shows when a drive's fast cache runs out. Runs once, to spare the drive.", quiet) }
             v.text("run", "Run", label)
-            ui.kit.segments(mut v, "once", ["Until stopped", "Once"], if runs_once(s) { 1 } else { 0 }, 264.0, .Dark) { i => .Once(i == 1) }
+            ui.kit.segments(mut v, "once", ["Repeat", "Once"], if runs_once(s) { 1 } else { 0 }, 264.0, .Dark) { i => .Once(i == 1) }
+            if !runs_once(s) { v.text("rest", "Stops by itself after ${REPEAT_NS / 60_000_000_000} minutes, to spare the drive.", quiet) }
             v.text("top", "Dial goes up to (MB/s)", label)
             ui.kit.segments(mut v, "dial", [DIALS[0].name, DIALS[1].name, DIALS[2].name], s.dial, 264.0, .Dark) { i => .DialTop(i) }
             v.text("color", "Accent color", label)
@@ -337,9 +342,21 @@ fn look_up_drive(mut s: App) needs { Stage } {
     s.drive = std.text.from_utf8_slice(name.view_of()[0..n]) ?? "Disk"
 }
 
-fn use_folder(mut s: App, dir: str) needs { Stage } {
-    s.dir = dir.clone()
+/// Forgets every result. The new job number is what keeps late notes of the last test out.
+fn clear(mut s: App) {
+    s.job += 1
     s.note = ""
+    s.cached = false
+    s.write = 0
+    s.read = 0
+    s.progress = 0
+    s.stats = [0; 140]
+}
+
+fn use_folder(mut s: App, ctl: Ctl, dir: str) needs { Stage } {
+    stop(mut s, ctl)
+    clear(mut s)
+    s.dir = dir.clone()
     look_up_drive(mut s)
 }
 
@@ -354,7 +371,7 @@ fn ask(mut s: App, what: Ask) needs { Stage } {
     Stage.ask(if what == .Picture { 1 } else { 0 }, std.bytes.of_str(s.dir))
 }
 
-fn take_answer(mut s: App, host: u64) needs { Stage } {
+fn take_answer(mut s: App, ctl: Ctl, host: u64) needs { Stage } {
     let Option.Some(what) = s.asking else { return }
     let buf: Vec<u8> = std.Vec.filled(4096, 0u8)
     let n = Stage.answer(mut buf.items.slice_mut(0, 4096))
@@ -364,7 +381,7 @@ fn take_answer(mut s: App, host: u64) needs { Stage } {
     if n <= 2 { return }
     let path = std.text.from_utf8_slice(buf.view_of()[0..n - 2]) ?? ""
     match what {
-        .Folder => use_folder(mut s, path)
+        .Folder => use_folder(mut s, ctl, path)
         .Picture => save_picture(mut s, host, path)
     }
 }
@@ -382,19 +399,14 @@ fn start(mut s: App, ctl: Ctl, jobs: std.sync.Channel<Job>, pid: u32) needs { St
         s.note = if s.free == 0 { "Can't read that folder" } else { "Not enough free space" }
         return
     }
-    s.job += 1
-    s.note = ""
+    clear(mut s)
     s.running = true
-    s.stats = [0; 140]
-    ctl.err.store(0i32, .Release)
-    ctl.write_kbs.store(0u64, .Release)
-    ctl.read_kbs.store(0u64, .Release)
     ctl.want.store(s.job, .Release)
     let path = std.path.join(s.dir, ".diskspeed-$pid-${s.job}.tmp")
-    let _ = jobs.try_send(Job { id: s.job, path, bytes, once: runs_once(s) })
+    let _ = jobs.try_send(Job { id: s.job, path, bytes, repeat_ns: if runs_once(s) { 0 } else { REPEAT_NS } })
 }
 
-fn failure(code: i32) -> str {
+fn failure(code: u64) -> str {
     match code {
         1 | 13 => "No permission to write here"
         28 => "The disk is full"
@@ -407,16 +419,48 @@ fn failure(code: i32) -> str {
 fn poll(mut s: App, ctl: Ctl, notes: std.sync.Channel<Note>) {
     // Read before the notes, so the last of them are in when the job counts as done.
     let done = ctl.done.load(.Acquire)
-    while notes.try_recv() is .Ok(n) { if n.job == s.job { s.stats[n.at] = n.v } }
-    if s.running && done == s.job { s.running = false }
     s.phase = ctl.phase.load(.Acquire)
-    s.write = ctl.write_kbs.load(.Acquire)
-    s.read = ctl.read_kbs.load(.Acquire)
-    s.progress = ctl.progress.load(.Acquire)
-    let code = ctl.err.load(.Acquire)
-    if code != 0 && s.running {
-        s.note = failure(code)
-        stop(mut s, ctl)
+    while notes.try_recv() is .Ok(n) {
+        if n.job != s.job { continue }
+        if n.at == WRITE_SPEED {
+            s.write = n.v
+        } else if n.at == READ_SPEED {
+            s.read = n.v
+        } else if n.at == CACHED {
+            s.cached = true
+        } else if n.at == FAILED {
+            if s.running { s.note = failure(n.v); stop(mut s, ctl) }
+        } else {
+            s.stats[n.at] = n.v
+        }
+    }
+    if s.running && done == s.job { s.running = false }
+    if s.running { s.progress = ctl.progress.load(.Acquire) }
+}
+
+test "another folder clears the results, and a late note cannot bring them back" {
+    provide { Stage } {
+        let s = App { dir: "/nowhere", job: 3, running: true }
+        let ctl = Ctl.new()
+        ctl.want.store(3u64, .Release)
+        let notes = std.sync.Channel.new<Note>(0)
+        defer std.sync.Channel.release(move notes)
+        let late = [WRITE_SPEED, READ_SPEED, CACHED, stat(GRAPH, false, 0)]
+        for at in late { let _ = notes.try_send(Note { job: 3, at, v: 5_000_000 }) }
+        poll(mut s, ctl, notes)
+        assert s.write == 5_000_000 && s.read == 5_000_000 && s.cached && s.stats[0] == 5_000_000
+        use_folder(mut s, ctl, "/")
+        assert s.dir == "/" && s.free > 0 && !s.running && ctl.want.load(.Acquire) == 0
+        for at in late { let _ = notes.try_send(Note { job: 3, at, v: 5_000_000 }) }
+        s.running = true
+        let _ = notes.try_send(Note { job: 3, at: FAILED, v: 28 })
+        poll(mut s, ctl, notes)
+        assert s.running && s.note == ""
+        assert s.write == 0 && s.read == 0 && !s.cached && s.stats[0] == 0
+        // The running job's own failure does stop it.
+        let _ = notes.try_send(Note { job: s.job, at: FAILED, v: 28 })
+        poll(mut s, ctl, notes)
+        assert !s.running && s.note == "The disk is full"
     }
 }
 
@@ -489,7 +533,7 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
                 }
                 .EndShow => {}
                 .Toggle => if s.running { stop(mut s, ctl) } else { start(mut s, ctl, jobs, pid); ripple = s.running }
-                .Poll => { poll(mut s, ctl, notes); take_answer(mut s, host) }
+                .Poll => { poll(mut s, ctl, notes); take_answer(mut s, ctl, host) }
                 .Menu => s.menu = !s.menu
                 .CloseMenu => s.menu = false
                 .Size(gb) => { stop(mut s, ctl); s.gb = gb; Stage.remember(std.bytes.of_str("gb"), gb) }
@@ -507,7 +551,7 @@ fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
                         can_choose_files: false, can_choose_directories: true
                     }
                     match (try ui.desktop.open_files(opts)) {
-                        .Ok(picked) => { if picked is .Some(paths) && paths.len() > 0 { use_folder(mut s, paths[0]) } }
+                        .Ok(picked) => { if picked is .Some(paths) && paths.len() > 0 { use_folder(mut s, ctl, paths[0]) } }
                         .Err(_) => ask(mut s, .Folder)
                     }
                 }

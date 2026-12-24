@@ -6,6 +6,7 @@
 // draws more, at the display's pace, whenever something moves. Everything here runs on the UI thread.
 #define _GNU_SOURCE
 #include "../stage.h"
+#include "mounts.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <fontconfig/fontconfig.h>
@@ -655,43 +656,22 @@ static bool drive_model(dev_t dev, char *out, size_t cap, int depth) {
     return depth < 4 && run(argv, slave, sizeof slave) > 0 && sscanf(slave, "%u:%u", &maj, &min) == 2 && drive_model(makedev(maj, min), out, cap, depth + 1);
 }
 
-// Undoes the \040 escapes of mountinfo.
-static void unescape(char *s) {
-    char *to = s;
-    for (; *s; s++) {
-        if (s[0] == '\\' && s[1] >= '0' && s[1] < '8' && s[2] && s[3]) { *to++ = (char)((s[1] - '0') * 64 + (s[2] - '0') * 8 + s[3] - '0'); s += 3; }
-        else *to++ = *s;
-    }
-    *to = 0;
-}
-
 uint64_t dst_volume(const uint8_t *path, size_t n, uint8_t *name, size_t cap) {
     char *p = text(path, n), *full = p ? realpath(p, NULL) : NULL;
     free(p);
     memset(name, 0, cap);
     struct statvfs fs;
     if (!full || statvfs(full, &fs)) { free(full); return 0; }
-    // The mount that holds the folder: the longest one its path starts with, and the last of equals.
-    char line[8192], where[4096] = "", kind[64] = "", source[4096] = "";
+    Mount at = {0};
     FILE *f = fopen("/proc/self/mountinfo", "r");
-    while (f && fgets(line, sizeof line, f)) {
-        char m[4096], k[64], s[4096];
-        const char *dash = strstr(line, " - ");
-        if (!dash || sscanf(line, "%*s %*s %*s %*s %4095s", m) != 1 || sscanf(dash, " - %63s %4095s", k, s) != 2) continue;
-        unescape(m);
-        size_t l = strcmp(m, "/") ? strlen(m) : 0;
-        if (l < strlen(where) || strncmp(full, m, l) || (full[l] && full[l] != '/')) continue;
-        strcpy(where, l ? m : "");
-        strcpy(kind, k);
-        strcpy(source, s);
-    }
+    if (f) find_mount(f, full, &at);
     if (f) fclose(f);
     free(full);
     struct stat dev;
     char model[128] = "";
-    if (!strcmp(kind, "tmpfs") || !strcmp(kind, "ramfs")) strcpy(model, "Memory, not a drive");
-    else if (!strncmp(source, "/dev/", 5) && !stat(source, &dev) && S_ISBLK(dev.st_mode)) drive_model(dev.st_rdev, model, sizeof model, 0);
-    const char *label = model[0] ? model : where[0] ? strrchr(where, '/') + 1 : "Disk";
+    if (!strcmp(at.kind, "tmpfs") || !strcmp(at.kind, "ramfs")) strcpy(model, "Memory, not a drive");
+    else if (!strncmp(at.source, "/dev/", 5) && !stat(at.source, &dev) && S_ISBLK(dev.st_mode)) drive_model(dev.st_rdev, model, sizeof model, 0);
+    const char *label = model[0] ? model : at.where[0] ? strrchr(at.where, '/') + 1 : "Disk";
     snprintf((char *)name, cap, "%s", label);
     // Never leave half a character at the end.
     size_t len = strlen((char *)name);
@@ -761,6 +741,13 @@ uint64_t dst_snapshot(uint64_t host, const uint8_t *path, size_t n) {
     make(&shot, g_fmt, w, h, 1, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
     if (!shot.group) return 0;
     WGPUBuffer back = buffer_of(WGPUBufferUsage_MapRead, (uint64_t)row * h);
+    volatile int *got = calloc(1, sizeof *got);
+    if (!back || !got) {
+        if (back) wgpuBufferRelease(back);
+        free((void *)got);
+        drop(&shot);
+        return 0;
+    }
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_dev, NULL);
     draw_window(enc, shot.view);
     WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -775,14 +762,19 @@ uint64_t dst_snapshot(uint64_t host, const uint8_t *path, size_t n) {
     wgpuCommandEncoderRelease(enc);
     wgpuQueueSubmit(g_queue, 1, &cb);
     wgpuCommandBufferRelease(cb);
-    int got = 0;
     WGPUBufferMapCallbackInfo mi = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     mi.mode = WGPUCallbackMode_AllowSpontaneous;
     mi.callback = mapped;
-    mi.userdata1 = &got;
+    mi.userdata1 = (void *)got;
     wgpuBufferMapAsync(back, WGPUMapMode_Read, 0, (size_t)row * h, mi);
-    while (!got) wgpuDevicePoll(g_dev, true, NULL);
-    const uint8_t *px = got > 0 ? wgpuBufferGetConstMappedRange(back, 0, (size_t)row * h) : NULL;
+    // A broken driver may never answer. `got` is then left alone, in case it answers later.
+    for (int ms = 0; ms < 5000 && !*got; ms++) {
+        wgpuDevicePoll(g_dev, false, NULL);
+        if (!*got) usleep(1000);
+    }
+    int state = *got;
+    if (state) free((void *)got);
+    const uint8_t *px = state > 0 ? wgpuBufferGetConstMappedRange(back, 0, (size_t)row * h) : NULL;
     bool ok = false;
     if (px) {
         png_image img = {.version = PNG_IMAGE_VERSION, .width = w, .height = h};
@@ -791,7 +783,7 @@ uint64_t dst_snapshot(uint64_t host, const uint8_t *path, size_t n) {
         ok = file && png_image_write_to_file(&img, file, 0, px, (png_int_32)row, NULL);
         free(file);
     }
-    if (got > 0) wgpuBufferUnmap(back);
+    if (state > 0) wgpuBufferUnmap(back);
     wgpuBufferRelease(back);
     drop(&shot);
     return ok;

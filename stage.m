@@ -419,8 +419,8 @@ uint64_t dst_showing(void) { return g_anim.show.clock > 0; }
 
 // Straight to the drive, past the system's own cache.
 uint64_t dst_direct(uint64_t fd) { return fcntl((int)fd, F_NOCACHE, 1) == 0; }
-// Empties the drive's cache too.
-uint64_t dst_settle(uint64_t fd) { return fcntl((int)fd, F_FULLFSYNC) == 0; }
+// Empties the drive's cache too, where its file system can.
+uint64_t dst_settle(uint64_t fd) { return fcntl((int)fd, F_FULLFSYNC) == 0 || fsync((int)fd) == 0; }
 
 uint64_t dst_misalign(const uint8_t *p, size_t n) { (void)n; return (16384 - (uintptr_t)p % 16384) % 16384; }
 

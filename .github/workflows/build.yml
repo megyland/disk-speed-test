@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Packages
         run: |
           sudo apt-get update -q
@@ -37,14 +37,39 @@ jobs:
       - name: Build
         run: ./linux/bundle.sh
       - name: Test
-        run: BLOOD_CC="$PWD/linux/cc" blood test
+        run: |
+          BLOOD_CC="$PWD/linux/cc" blood test
+          $CLANG linux/mounts_test.c -o build/mounts_test && build/mounts_test
       - name: Run it for real
         run: |
           DISKSPEED_SHOT="$PWD/build/linux.png" timeout 60 xvfb-run -a -s "-screen 0 900x860x24" build/disk-speed-test-linux-x86_64/diskspeed
           test -s build/linux.png
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: disk-speed-test-linux-x86_64
           path: |
             build/*.tar.gz
             build/linux.png
+  # Mac minutes cost ten times as much, so only when started by hand or for a version tag.
+  mac:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Blood
+        run: |
+          mkdir -p "$RUNNER_TEMP/get" "$HOME/blood" && cd "$RUNNER_TEMP/get"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-macos-arm64.tar.gz"
+          echo "37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92  blood-$BLOOD-macos-arm64.tar.gz" | shasum -a 256 -c
+          tar xzf blood-*.tar.gz -C "$HOME/blood"
+          echo "$HOME/blood" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          blood pkg fetch
+          ./bundle.sh
+      - name: Test
+        run: blood test
+      # The app compiles its shaders when it starts, so the build would not notice a mistake in them.
+      - name: Shaders
+        run: cat stage.metal show.metal | xcrun metal -x metal -std=metal3.2 -c - -o /dev/null

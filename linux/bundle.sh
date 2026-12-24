@@ -7,6 +7,6 @@ out="build/$name"
 mkdir -p "$out"
 [ -d .blood ] || blood pkg fetch
 BLOOD_CC="$PWD/linux/cc" blood build -o "$out/diskspeed"
-cp "${WGPU_LIB:-/usr/local/lib}/libwgpu_native.so" linux/icon.png linux/install.sh "$out/"
+cp "${WGPU_LIB:-/usr/local/lib}/libwgpu_native.so" linux/icon.png linux/install.sh linux/wgpu-native-LICENSE.txt "$out/"
 tar czf "$out.tar.gz" -C build "$name"
 echo "$out.tar.gz"

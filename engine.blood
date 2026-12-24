@@ -7,6 +7,8 @@ const PAGE: u64 = 16_384
 const WINDOW_NS: u64 = 100_000_000
 /// Slow disks stop a pass here instead of taking minutes to fill the file.
 const PASS_NS: u64 = 10_000_000_000
+/// Repeating stops by itself after this long: a forgotten window would wear an SSD out.
+pub const REPEAT_NS: u64 = 180_000_000_000
 /// The big file is for watching a drive tire, so it gets longer. It also only ever runs once: see `main.blood`.
 pub const BIG: u64 = 50_000_000_000
 const BIG_PASS_NS: u64 = 120_000_000_000
@@ -29,39 +31,40 @@ pub const RANDOM: u64 = 120
 pub const REPLY: u64 = 130
 pub const BLOCKS: [u64; 5] = [4096, 16384, 65536, 262144, 1048576]
 
+/// Notes that are not among `STATS`: the two dial speeds in KB/s (live during a pass, its average after),
+/// a cache that could not be skipped, and the `errno` that ended the job.
+pub const WRITE_SPEED: u64 = 140
+pub const READ_SPEED: u64 = 141
+pub const CACHED: u64 = 142
+pub const FAILED: u64 = 143
+
 /// Where one figure lives among `STATS`.
 pub fn stat(kind: u64, reading: bool, at: u64) -> u64 {
     let per = if kind == GRAPH { SLICES } else { 5 }
     kind + at + if reading { per } else { 0 }
 }
 
-/// A figure on its way to the window.
+/// A figure on its way to the window. It names its job, so a stopped one cannot disturb the next.
 @derive(Copy)
 pub struct Note { job: u64, at: u64, v: u64 }
 
-/// One press of Start.
-pub struct Job { id: u64, path: str, bytes: u64, once: bool }
+/// One press of Start. Repeats until `repeat_ns` have passed; 0 runs once.
+pub struct Job { id: u64, path: str, bytes: u64, repeat_ns: u64 }
 
 /// What the window and the engine task share.
 pub struct Ctl {
     /// Id of the job that should be running; 0 for none.
     want: Atomic<u64>
     phase: Atomic<u32>
-    /// Latest speed in KB/s: live during a pass, that pass's average after it.
-    write_kbs: Atomic<u64>
-    read_kbs: Atomic<u64>
     /// Thousandths of the current pass.
     progress: Atomic<u64>
     /// Id of the last job that ran to its end.
     done: Atomic<u64>
-    /// `errno` of the failure that ended the last job.
-    err: Atomic<i32>
 }
 
 pub fn Ctl.new() -> Ctl {
     Ctl {
-        want: Atomic.new(0u64), phase: Atomic.new(IDLE), write_kbs: Atomic.new(0u64)
-        read_kbs: Atomic.new(0u64), progress: Atomic.new(0u64), done: Atomic.new(0u64), err: Atomic.new(0i32)
+        want: Atomic.new(0u64), phase: Atomic.new(IDLE), progress: Atomic.new(0u64), done: Atomic.new(0u64)
     }
 }
 
@@ -74,7 +77,7 @@ pub fn engine(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Not
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
         run_job(ctl, notes, job, mut store.items.slice_mut(skip, skip + CHUNK)) catch {
-            std.os.Errno { code, .. } => ctl.err.store(code, .Release)
+            std.os.Errno { code, .. } => note(notes, job, FAILED, code.to_u64())
         }
         ctl.phase.store(IDLE, .Release)
     }
@@ -99,16 +102,18 @@ fn run_job(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, mut buf: [u8])
     let flags = std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
     let file = std.os.open(job.path, flags, 384u32)?
     let fd = file.borrow().raw_fd()
-    defer std.os.close_quiet(move file)
-    // Unlinked while open, so even a crash leaves nothing behind. Some file systems refuse until close.
+    // Unlinked while open, so even a crash leaves nothing behind. Some file systems refuse until close,
+    // which comes first at the end: defers run last to first.
     let gone = (try std.os.Libc.unlink(job.path)).is_ok()
     defer { if !gone { let _ = try std.os.Libc.unlink(job.path) } }
-    let _ = Page.direct(fd.to_u64())
+    defer std.os.close_quiet(move file)
+    if Page.direct(fd.to_u64()) == 0 { note(notes, job, CACHED, 1) }
+    let began = std.sys.Clock.now()
     let poked = false
     while ctl.want.load(.Acquire) == job.id {
         let wrote = pass(ctl, notes, job, fd, mut buf, WRITING, job.bytes)?
         // Outside the timed section: empties the drive's own cache before reading.
-        let _ = Page.settle(fd.to_u64())
+        if Page.settle(fd.to_u64()) == 0 { note(notes, job, CACHED, 1) }
         let _ = pass(ctl, notes, job, fd, mut buf, READING, wrote)?
         if !poked {
             poke(ctl, notes, job, fd, mut buf, WRITING, wrote)?
@@ -116,7 +121,7 @@ fn run_job(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, mut buf: [u8])
             poke(ctl, notes, job, fd, mut buf, READING, wrote)?
             poked = true
         }
-        if job.once {
+        if std.sys.Clock.now() - began >= job.repeat_ns {
             if ctl.want.load(.Acquire) == job.id { ctl.done.store(job.id, .Release) }
             break
         }
@@ -130,6 +135,7 @@ fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
     if total == 0 || ctl.want.load(.Acquire) != job.id { return 0 }
     ctl.progress.store(0u64, .Release)
     ctl.phase.store(kind, .Release)
+    let speed = if kind == WRITING { WRITE_SPEED } else { READ_SPEED }
     let start = std.sys.Clock.now()
     let mark = start
     let mark_done: u64 = 0
@@ -142,13 +148,15 @@ fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
     while done < total && ctl.want.load(.Acquire) == job.id {
         let n = std.num.min(buf.len(), total - done)
         let moved = move_bytes(fd, mut buf[0..n], kind, done)?
+        // The drive took only part of it: something else filled the last of the space.
+        if kind == WRITING && moved.to_u64() < n { fail std.os.Errno { code: std.os.ENOSPC } }
         if moved == 0 { break }
         done += moved.to_u64()
         let now = std.sys.Clock.now()
         if now - mark >= WINDOW_NS {
             let inst = kbs(done - mark_done, now - mark)
             live = if live == 0 { inst } else { (live + inst) / 2 }
-            publish(ctl, kind, live)
+            note(notes, job, speed, live)
             mark = now
             mark_done = done
         }
@@ -164,7 +172,7 @@ fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
         }
         if now - start >= limit { break }
     }
-    if done > 0 { publish(ctl, kind, kbs(done, std.sys.Clock.now() - start)) }
+    if done > 0 { note(notes, job, speed, kbs(done, std.sys.Clock.now() - start)) }
     done
 }
 
@@ -214,10 +222,6 @@ fn poke(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
 
 fn note(notes: std.sync.Channel<Note>, job: Job, at: u64, v: u64) { let _ = notes.try_send(Note { job: job.id, at, v }) }
 
-fn publish(ctl: Ctl, kind: u32, v: u64) {
-    if kind == WRITING { ctl.write_kbs.store(v, .Release) } else { ctl.read_kbs.store(v, .Release) }
-}
-
 /// Decimal kilobytes per second.
 fn kbs(bytes: u64, ns: u64) -> u64 { bytes * 1_000_000 / std.num.max(ns, 1u64) }
 
@@ -233,7 +237,7 @@ test "a pass writes real data, reads it all back and leaves no file" {
         let path = dir.join("t.tmp")?
         let ctl = Ctl.new()
         ctl.want.store(1u64, .Release)
-        let job = Job { id: 1, path: path.clone(), bytes: 3_000_000, once: false }
+        let job = Job { id: 1, path: path.clone(), bytes: 3_000_000, repeat_ns: 0 }
         let notes = std.sync.Channel.new<Note>(0)
         defer std.sync.Channel.release(move notes)
         let file = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, 384u32)?
@@ -245,11 +249,11 @@ test "a pass writes real data, reads it all back and leaves no file" {
         fill_noise(mut buf.items.slice_mut(0, 1_048_576))
         assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), READING, job.bytes)? == 3_000_000
         assert buf[0] == 7 && buf[999_999] == 7
-        assert ctl.write_kbs.load(.Acquire) > 0 && ctl.read_kbs.load(.Acquire) > 0
         assert !std.sys.Fs.exists(path)?
         poke(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), READING, job.bytes)?
-        let seen: [u64; 140] = [0; 140]
+        let seen: [u64; 144] = [0; 144]
         while notes.try_recv() is .Ok(x) { seen[x.at] = x.v }
+        assert seen[WRITE_SPEED] > 0 && seen[READ_SPEED] > 0
         // Every slice of both graphs is filled, and the reply times are in order.
         for i in 0..SLICES * 2 { assert seen[i] > 0 }
         assert seen[stat(REPLY, true, 1)] > 0
@@ -257,5 +261,39 @@ test "a pass writes real data, reads it all back and leaves no file" {
         // A stopped job moves nothing.
         ctl.want.store(0u64, .Release)
         assert pass(ctl, notes, job, fd, mut buf.items.slice_mut(0, 1_048_576), WRITING, job.bytes)? == 0
+    }
+}
+
+test "a job runs to its end, repeats for as long as it was told, and cleans up" {
+    provide { std.os.Libc, std.os.FdAtSys, std.sys.Host, Page } {
+        let dir = std.r#test.TempDir.with_prefix("diskspeed")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("t.tmp")?
+        let ctl = Ctl.new()
+        let notes = std.sync.Channel.new<Note>(0)
+        defer std.sync.Channel.release(move notes)
+        // The smallest file with random accesses: one block size, half a second each way.
+        let buf: Vec<u8> = std.Vec.filled(4096 + PAGE, 7u8)
+        let skip = Page.misalign(buf.view_of())
+        // Stopped before it began: nothing happens.
+        ctl.want.store(2u64, .Release)
+        run_job(ctl, notes, Job { id: 1, path: path.clone(), bytes: 4096, repeat_ns: 0 }, mut buf.items.slice_mut(skip, skip + 4096))?
+        assert !(notes.try_recv() is .Ok(_))
+        assert ctl.done.load(.Acquire) == 0
+
+        for repeat_ns in [0u64, 1_500_000_000] {
+            let began = std.sys.Clock.now()
+            run_job(ctl, notes, Job { id: 2, path: path.clone(), bytes: 4096, repeat_ns }, mut buf.items.slice_mut(skip, skip + 4096))?
+            assert std.sys.Clock.now() - began >= repeat_ns
+            assert ctl.done.load(.Acquire) == 2
+            assert !std.sys.Fs.exists(path)?
+            ctl.done.store(0u64, .Release)
+            let passes: u64 = 0
+            while notes.try_recv() is .Ok(x) {
+                assert x.job == 2 && x.at != FAILED
+                if x.at == WRITE_SPEED { passes += 1 }
+            }
+            assert if repeat_ns == 0 { passes == 1 } else { passes > 1 }
+        }
     }
 }
