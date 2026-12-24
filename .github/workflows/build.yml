@@ -51,8 +51,7 @@ jobs:
             build/*.tar.gz
             build/linux.png
   windows:
-    # Not windows-2025: windows/setup.ps1 needs SDK 22621, which only this image has.
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7

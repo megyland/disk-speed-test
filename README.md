@@ -20,9 +20,10 @@ On Windows 10 or 11, in PowerShell 7:
     ./windows/bundle.ps1                    # builds build/disk-speed-test-windows-x86_64.zip
     . ./windows/setup.ps1; blood test
 
-That needs Blood, LLVM 19 or later, the Visual Studio C++ tools, Windows SDK 10.0.22621 and
-`cargo install naga-cli --version 23.0.0 --locked`, which turns the WGSL shaders into HLSL. It uses HDR
-when the display has it on. The program is not signed, so Windows asks before the first run.
+That needs Blood, LLVM 19 or later, the Visual Studio C++ tools with any Windows SDK, and
+`cargo install naga-cli --version 23.0.0 --locked`, which turns the WGSL shaders into HLSL. The first run
+also downloads an older SDK from nuget.org into `windows/gen`; `windows/setup.ps1` says why. It uses HDR when
+the display has it on. The program is not signed, so Windows asks before the first run.
 
 Space starts and stops, Cmd+1 to 3 pick a table, Cmd+, opens settings, Cmd+S saves a picture (Ctrl on Linux and Windows).
 
