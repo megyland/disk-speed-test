@@ -122,7 +122,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: The tag is the app's version
-        run: grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+        run: |
+          grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
       - name: Publish
         run: |
           gh run download "$GITHUB_RUN_ID" --dir get
