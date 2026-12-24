@@ -1,0 +1,222 @@
+/// Everything that moves under the text: Blood owns the physics, `stage.m` (Mac) or `linux/stage.c` draws it.
+namespace diskspeed
+
+pub const CELLS: u64 = 84
+/// Cells per row of "Will It Work?".
+const COLS: u64 = 6
+
+/// What the window wants shown. Mirrored by `Target` in `stage.h`.
+@derive(Copy)
+@repr(C)
+pub struct Target {
+    write: f32 = 0.0
+    read: f32 = 0.0
+    hold_write: f32 = 0.0
+    hold_read: f32 = 0.0
+    phase: f32 = 0.0
+    progress: f32 = 0.0
+    /// 1 to run the start ripple, otherwise 0. The host clears it once stepped.
+    ripple: f32 = 0.0
+    calm: f32 = 0.0
+    /// 1 starts the easter egg, -1 ends it, otherwise 0. The host clears it once stepped.
+    show: f32 = 0.0
+    /// Accent color, linear Display P3.
+    tint: [f32; 3] = [0.02, 0.52, 1.0]
+    /// 1 when the left table is the speed graph.
+    graphing: f32 = 0.0
+    /// Write then read speed along a pass, 0 to 1; 0 is not measured.
+    graph: [f32; 120] = [0.0; 120]
+    /// 1 keeps up, -1 does not, 0 not measured.
+    cells: [f32; 84] = [0.0; 84]
+}
+
+/// What the shader draws this frame. Mirrored by `Anim` in `stage.h` and the shaders.
+@derive(Copy)
+@repr(C)
+pub struct Anim {
+    w: f32, h: f32, time: f32, headroom: f32
+    mouse_x: f32, mouse_y: f32, light_x: f32, light_y: f32
+    write_pos: f32, write_vel: f32, write_glow: f32, write_hold: f32
+    read_pos: f32, read_vel: f32, read_glow: f32, read_hold: f32
+    spin: f32, run: f32, progress: f32, press: f32
+    hover: f32, intro: f32, ripple: f32, down: f32
+    cells: [f32; 84]
+    pulse: [f32; 84]
+    tint: [f32; 3]
+    graphing: f32
+    graph: [f32; 120]
+    show: Show
+}
+
+/// C signature tag for `step`: `uint32_t (*)(Anim *, const Target *, float)`.
+@derive(Copy)
+@repr(C, nopad)
+pub struct StepAbi { priv tag: u8 }
+
+pub extern service Stage {
+    /// Puts the stage under the window's own content. Returns 0 until the window exists.
+    fn attach(host: u64, step: std.ffi.CFn<StepAbi>) -> u64 = "dst_attach"
+    @c_symbol("dst_step")
+    fn step_fn() -> std.ffi.CFn<StepAbi>
+    fn set(t: Target) = "dst_set"
+    /// Writes the volume's name into `name`; returns free bytes, or 0 when the folder is unreadable.
+    fn volume(path: [u8], mut name: [u8]) -> u64 = "dst_volume"
+    /// Where tests go until another folder is picked. Returns the length written.
+    fn folder(mut out: [u8]) -> u64 = "dst_folder"
+    /// Opens the system's own picker where Blood has none: a folder, or a file to save when `save` is 1.
+    fn ask(save: u64, dir: [u8]) = "dst_ask"
+    /// 0 while the picker is open or was never opened, 1 when it was dismissed, 2 when there is none, else
+    /// 2 plus the length of the path in `out`.
+    fn answer(mut out: [u8]) -> u64 = "dst_answer"
+    fn snapshot(host: u64, path: [u8]) -> u64 = "dst_snapshot"
+    fn calm() -> u64 = "dst_reduce_motion"
+    /// A remembered choice; `other` until one is stored.
+    fn choice(name: [u8], other: u64) -> u64 = "dst_choice"
+    fn remember(name: [u8], v: u64) = "dst_remember"
+    fn showing() -> u64 = "dst_showing"
+    /// The easter egg's words, one a line, in the order of `BEATS`.
+    fn script(lines: [u8]) = "dst_script"
+}
+
+/// Apart from `Stage` because the disk thread calls it, and it touches nothing shared.
+pub shareable extern service Page {
+    /// Bytes to skip so the slice starts on a 16 KB page.
+    fn misalign(buf: [u8]) -> u64 = "dst_misalign"
+    /// Makes an open file skip the system's cache. Returns 0 when its file system can't.
+    fn direct(fd: u64) -> u64 = "dst_direct"
+    /// Waits until everything written is on the drive, and drops cached copies.
+    fn settle(fd: u64) -> u64 = "dst_settle"
+}
+
+/// Moves `x` toward `to` and lands exactly.
+fn ease(x: f32, to: f32, rate: f32, dt: f32) -> f32 {
+    let n = x + (to - x) * std.num.min(rate * dt, 1.0f32)
+    if (to - n).abs() < 0.0005 { to } else { n }
+}
+
+/// One damped spring, in steps small enough to stay stable after a stall.
+fn spring(mut pos: f32, mut vel: f32, to: f32, omega: f32, zeta: f32, dt: f32) {
+    let h = dt / 8.0
+    for _ in 0..8u64 {
+        vel += (omega * omega * (to - pos) - 2.0 * zeta * omega * vel) * h
+        pos += vel * h
+    }
+    if (to - pos).abs() < 0.0002 && vel.abs() < 0.002 { pos = to; vel = 0.0 }
+}
+
+/// Called by the display link before each frame. Returns 0 when nothing is left to move.
+@c_fn("dst_step")
+pub fn step(mut a: Anim, t: Target, raw_dt: f32) -> u32 {
+    let dt = std.num.clamp(raw_dt, 0.0f32, 0.05f32)
+    let before = a
+    let calm = t.calm > 0.0
+    let running = t.phase > 0.0
+    a.time += dt
+    if a.time > 600.0 { a.time -= 600.0 }
+    let clock = if t.show > 0.0 { 0.001 } else if t.show < 0.0 || a.show.clock <= 0.0 { 0.0 } else { a.show.clock + dt }
+    a.show = show_at(clock, a.mouse_x, a.mouse_y)
+    let wild = a.show.clock > 0.0
+    // Launch: both needles sweep up and fall back, like turning a key.
+    a.intro = if calm { 1.0 } else { std.num.min(a.intro + dt / 1.1, 1.0f32) }
+    let sweeping = a.intro < 0.5
+    let omega: f32 = if a.intro < 1.0 { 9.0 } else { 13.0 }
+    let zeta: f32 = if calm || sweeping { 1.0 } else { 0.62 }
+    spring(mut a.write_pos, mut a.write_vel, if sweeping { 1.0 } else if wild { chaos_needle(clock, 0.0) } else { t.write }, omega, zeta, dt)
+    spring(mut a.read_pos, mut a.read_vel, if sweeping { 1.0 } else if wild { chaos_needle(clock, 1.0) } else { t.read }, omega, zeta, dt)
+    a.write_glow = ease(a.write_glow, if t.phase == 1.0 || sweeping || wild && clock < 21.3 { 1.0 } else { 0.0 }, 5.0, dt)
+    a.read_glow = ease(a.read_glow, if t.phase == 2.0 || sweeping || wild && clock < 21.3 { 1.0 } else { 0.0 }, 5.0, dt)
+    a.write_hold = ease(a.write_hold, t.hold_write, 8.0, dt)
+    a.read_hold = ease(a.read_hold, t.hold_read, 8.0, dt)
+    a.run = ease(a.run, if running { 1.0 } else { 0.0 }, 6.0, dt)
+    // Snap back at the start of a pass instead of unwinding.
+    a.progress = if t.progress < a.progress { t.progress } else { ease(a.progress, t.progress, 14.0, dt) }
+    if running && !calm {
+        a.spin += dt * 0.55
+        if a.spin > 1.0 { a.spin -= 1.0 }
+    }
+    if t.ripple > 0.0 && !calm { a.ripple = 1.0 }
+    a.ripple = ease(a.ripple, 0.0, 2.6, dt)
+    a.press = ease(a.press, a.down * a.hover, 28.0, dt)
+    a.light_x = if calm { a.w / 2.0 } else { ease(a.light_x, a.mouse_x, 7.0, dt) }
+    a.light_y = if calm { 0.0 } else { ease(a.light_y, a.mouse_y, 7.0, dt) }
+    for i in 0..3u64 { a.tint[i] = ease(a.tint[i], t.tint[i], 7.0, dt) }
+    a.graphing = ease(a.graphing, t.graphing, 10.0, dt)
+    for i in 0..a.graph.len() { a.graph[i] = if calm { t.graph[i] } else { ease(a.graph[i], t.graph[i], 9.0, dt) } }
+    for i in 0..CELLS {
+        let to = if wild { chaos_cell(i, clock, t.cells[i]) } else { t.cells[i] }
+        // A cell starts once the one above it is under way, so results cascade down the column.
+        let ready = calm || wild || to == 0.0 || i < COLS || a.cells[i - COLS].abs() > 0.3 || t.cells[i - COLS] == 0.0
+        if ready && a.cells[i] != to {
+            if a.cells[i] * to <= 0.0 && to != 0.0 && a.pulse[i] < 0.5 { a.pulse[i] = 1.0 }
+            let d = to - a.cells[i]
+            let m = std.num.min(dt * 7.0, d.abs())
+            a.cells[i] = if calm { to } else if d > 0.0 { a.cells[i] + m } else { a.cells[i] - m }
+        }
+        a.pulse[i] = ease(a.pulse[i], 0.0, 3.0, dt)
+    }
+    if running || wild || moved(before, a) { 1 } else { 0 }
+}
+
+fn moved(a: Anim, b: Anim) -> bool {
+    for i in 0..CELLS {
+        if a.cells[i] != b.cells[i] || a.pulse[i] != b.pulse[i] { return true }
+    }
+    for i in 0..a.graph.len() { if a.graph[i] != b.graph[i] { return true } }
+    a.tint[0] != b.tint[0] || a.tint[1] != b.tint[1] || a.tint[2] != b.tint[2] || a.graphing != b.graphing
+        || a.write_pos != b.write_pos || a.read_pos != b.read_pos || a.write_glow != b.write_glow
+        || a.read_glow != b.read_glow || a.write_hold != b.write_hold || a.read_hold != b.read_hold
+        || a.run != b.run || a.progress != b.progress || a.press != b.press || a.ripple != b.ripple
+        || a.light_x != b.light_x || a.light_y != b.light_y || a.intro != b.intro
+}
+
+fn blank() -> Anim {
+    Anim {
+        w: 720.0, h: 732.0, time: 0.0, headroom: 1.0, mouse_x: 0.0, mouse_y: 0.0, light_x: 0.0, light_y: 0.0
+        write_pos: 0.0, write_vel: 0.0, write_glow: 0.0, write_hold: 0.0
+        read_pos: 0.0, read_vel: 0.0, read_glow: 0.0, read_hold: 0.0
+        spin: 0.0, run: 0.0, progress: 0.0, press: 0.0, hover: 0.0, intro: 1.0, ripple: 0.0, down: 0.0
+        cells: [0.0; 84], pulse: [0.0; 84], tint: [0.0; 3], graphing: 0.0, graph: [0.0; 120], show: Show {}
+    }
+}
+
+test "the needle settles on its target and the display link can sleep" {
+    let a = blank()
+    let t = Target { write: 0.7, hold_write: 0.7 }
+    let frames: u64 = 0
+    while step(mut a, t, 0.00833) == 1 && frames < 1200 { frames += 1 }
+    assert frames > 10 && frames < 400
+    assert a.write_pos == 0.7
+}
+
+test "a stalled frame never throws the needle" {
+    let a = blank()
+    for _ in 0..200u64 {
+        let _ = step(mut a, Target { write: 1.0 }, 3.0)
+        assert a.write_pos > -0.1 && a.write_pos < 1.3
+    }
+}
+
+test "results cascade down the table and all land" {
+    let a = blank()
+    let t = Target { cells: [1.0; 84] }
+    let _ = step(mut a, t, 0.00833)
+    assert a.cells[0] > 0.0 && a.cells[83] == 0.0
+    for _ in 0..600u64 { let _ = step(mut a, t, 0.00833) }
+    for i in 0..CELLS { assert a.cells[i] == 1.0 }
+}
+
+test "the easter egg hands the real results back" {
+    let a = blank()
+    let t = Target { hold_write: 0.4, cells: [-1.0; 84] }
+    let _ = step(mut a, Target { show: 1.0, ..t }, 0.00833)
+    assert a.show.clock > 0.0
+    let frames: u64 = 0
+    while step(mut a, t, 0.00833) == 1 && frames < 6000 { frames += 1 }
+    assert frames > 3000 && frames < 4500
+    assert a.show.clock == 0.0 && a.write_pos == 0.0
+    for i in 0..CELLS { assert a.cells[i] == -1.0 }
+    // Stopping early works too.
+    let _ = step(mut a, Target { show: 1.0, ..t }, 0.00833)
+    let _ = step(mut a, Target { show: -1.0, ..t }, 0.00833)
+    assert a.show.clock == 0.0
+}

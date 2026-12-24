@@ -1,0 +1,27 @@
+Package {
+    name: "diskspeed"
+    version: "0.1.0"
+    entry: "diskspeed.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["dst_*"]
+        macos: Link {
+            c_sources: ["stage.m"]
+            include_dirs: ["."]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics", "ImageIO"]
+        }
+        // Needs BLOOD_CC=linux/cc, which also links the stage in under the UI.
+        linux: Link {
+            c_sources: ["linux/stage.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/local/include"]
+            libs: ["m", "wgpu_native", "wayland-client", "xkbcommon", "xcb", "xcb-randr", "harfbuzz", "fontconfig", "freetype", "png16"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,$$ORIGIN"]
+        }
+    }
+}

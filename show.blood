@@ -1,0 +1,271 @@
+/// The easter egg: up up down down left right left right B A. A tribute to https://anoma.ly/hex/.
+/// Everything here is a function of one clock, so the show can stop at any moment and leave nothing behind.
+namespace diskspeed
+
+@derive(Copy, Eq)
+pub enum Pad { Up, Down, Left, Right, B, A }
+
+const CODE: [Pad; 10] = [.Up, .Up, .Down, .Down, .Left, .Right, .Left, .Right, .B, .A]
+
+/// Counts how much of the code has been typed. Returns true when it is complete.
+pub fn konami(mut at: u64, key: Pad) -> bool {
+    // A third Up still leaves two good ones.
+    at = if CODE[at] == key { at + 1 } else if key == .Up { if at == 2 { 2 } else { 1 } } else { 0 }
+    if at < CODE.len() { return false }
+    at = 0
+    true
+}
+
+@derive(Copy, Eq)
+pub enum How {
+    /// Shouted at the window: flies from the mouth, lands, tumbles off.
+    Shout
+    /// Thrown at the glass: cracks it where it lands.
+    Smash
+    /// Deadpan.
+    Say
+}
+
+/// One line of the script: `at` is when it lands.
+pub struct Beat { at: f32, text: str, x: f32, y: f32, size: f32, how: How }
+
+pub const BEATS: [Beat; 20] = [
+    Beat { at: 4.8, text: "TICK!", x: 180.0, y: 470.0, size: 44.0, how: .Shout },
+    Beat { at: 5.7, text: "TICK!", x: 330.0, y: 610.0, size: 46.0, how: .Shout },
+    Beat { at: 6.4, text: "TICK?", x: 610.0, y: 470.0, size: 48.0, how: .Shout },
+    Beat { at: 7.0, text: "MORE!", x: 200.0, y: 580.0, size: 54.0, how: .Shout },
+    Beat { at: 7.6, text: "TICKS!", x: 550.0, y: 630.0, size: 60.0, how: .Shout },
+    Beat { at: 8.2, text: "EVERYWHERE!", x: 360.0, y: 520.0, size: 84.0, how: .Shout },
+    Beat { at: 12.5, text: "WRITE!", x: 170.0, y: 460.0, size: 66.0, how: .Shout },
+    Beat { at: 12.95, text: "READ!", x: 560.0, y: 500.0, size: 66.0, how: .Shout },
+    Beat { at: 13.4, text: "WRITE!", x: 240.0, y: 640.0, size: 74.0, how: .Shout },
+    Beat { at: 13.85, text: "READ!", x: 520.0, y: 640.0, size: 74.0, how: .Shout },
+    Beat { at: 14.3, text: "FASTER!", x: 300.0, y: 430.0, size: 84.0, how: .Shout },
+    Beat { at: 14.9, text: "OVER 10K!", x: 360.0, y: 560.0, size: 98.0, how: .Shout },
+    Beat { at: 16.7, text: "What are you benchmarking?", x: 360.0, y: 349.0, size: 38.0, how: .Say },
+    Beat { at: 19.0, text: "BENCHMARK!", x: 290.0, y: 500.0, size: 74.0, how: .Smash },
+    Beat { at: 19.6, text: "THIS!", x: 560.0, y: 420.0, size: 88.0, how: .Smash },
+    Beat { at: 20.1, text: "AND!", x: 230.0, y: 250.0, size: 88.0, how: .Smash },
+    Beat { at: 20.55, text: "THIS!", x: 530.0, y: 620.0, size: 96.0, how: .Smash },
+    Beat { at: 21.3, text: "BREAK!", x: 360.0, y: 440.0, size: 130.0, how: .Smash },
+    Beat { at: 23.0, text: "oops.", x: 360.0, y: 366.0, size: 48.0, how: .Say },
+    Beat { at: 26.9, text: "worth it.", x: 360.0, y: 349.0, size: 30.0, how: .Say },
+]
+
+const BURST: f32 = 11.9
+const HUSH: f32 = 15.7
+const BREAK: f32 = 21.3
+const REBUILD: f32 = 24.8
+const WHOLE: f32 = 26.4
+pub const SHOW_END: f32 = 29.6
+const FLIGHT: f32 = 0.17
+const SAY: f32 = 1.5
+
+/// What the show adds to a frame. Mirrored in `stage.h` and the shaders.
+@derive(Copy)
+@repr(C)
+pub struct Show {
+    /// Seconds in; 0 when there is no show.
+    clock: f32 = 0.0
+    /// 1 when the dials are eyes and the button is a mouth.
+    face: f32 = 0.0
+    lid: f32 = 0.0
+    anger: f32 = 0.0
+    gaze_x: f32 = 0.0
+    gaze_y: f32 = 0.0
+    mouth: f32 = 0.0
+    heat: f32 = 0.0
+    glitch: f32 = 0.0
+    /// How much of the window stray ticks cover.
+    swarm: f32 = 0.0
+    shake_x: f32 = 0.0
+    shake_y: f32 = 0.0
+    /// 1 while the glass shows its cracks.
+    crack: f32 = 0.0
+    /// Seconds since the glass broke; runs backward for the rebuild.
+    broken: f32 = 0.0
+    flash: f32 = 0.0
+    dizzy: f32 = 0.0
+    /// Six latest impacts: x, y, age, power.
+    hits: [f32; 24] = [0.0; 24]
+    /// Five glass impacts: x, y, crack radius, unused.
+    glass: [f32; 20] = [0.0; 20]
+    /// One per beat: x, y, angle, size, alpha, heat.
+    words: [f32; 120] = [0.0; 120]
+}
+
+fn smooth(a: f32, b: f32, t: f32) -> f32 {
+    let x = std.num.clamp((t - a) / (b - a), 0.0f32, 1.0f32)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// 1 at `at`, gone after about `life`; 0 before.
+fn thump(at: f32, life: f32, t: f32) -> f32 { if t < at { 0.0 } else { (-4.0 * (t - at) / life).exp() } }
+
+/// The same number in 0..1 for the same seed.
+fn rnd(seed: f32) -> f32 {
+    let v = (seed * 12.9898).sin() * 43758.547
+    v - v.floor()
+}
+
+/// The show at `t` seconds, watching `mouse`.
+pub fn show_at(t: f32, mouse_x: f32, mouse_y: f32) -> Show {
+    if t <= 0.0 || t >= SHOW_END { return Show {} }
+    let on_glass = smooth(HUSH, HUSH + 0.15, t)
+    let s = Show {
+        clock: t
+        face: smooth(1.9, 2.6, t) * (1.0 - smooth(28.3, 29.1, t))
+        anger: smooth(5.0, 11.0, t) * (1.0 - 0.55 * on_glass) + 0.5 * smooth(18.5, 18.8, t) - smooth(BREAK, BREAK + 0.1, t)
+        heat: (0.25 * smooth(6.0, 8.0, t) + 0.6 * smooth(8.8, BURST, t) + 0.15 * smooth(BURST - 0.05, BURST, t))
+            * (1.0 - 0.65 * on_glass) + 0.6 * smooth(18.5, 19.0, t) * (1.0 - smooth(BREAK, BREAK + 1.0, t))
+        swarm: (0.10 * smooth(2.0, 4.0, t) + 0.25 * smooth(4.8, 8.4, t) + 0.6 * smooth(BURST, 13.5, t)) * (1.0 - on_glass)
+        crack: if t < 19.0 { 0.0 } else { 1.0 - smooth(WHOLE, WHOLE + 0.7, t) }
+        dizzy: smooth(REBUILD, WHOLE, t) * (1.0 - smooth(27.4, 28.4, t))
+    }
+    s.heat = if t > BREAK + 1.0 { 0.0 } else { std.num.clamp(s.heat, 0.0f32, 1.0f32) }
+    s.anger = std.num.clamp(s.anger, 0.0f32, 1.0f32)
+    // Glitches come in fits: rare at first, constant once it goes super.
+    let fit = if rnd((t * 3.0).floor()) > 0.72 - 0.05 * t { 1.0 } else { 0.12f32 }
+    s.glitch = smooth(0.2, 0.6, t) * (0.35 + 0.65 * smooth(4.0, 13.0, t)) * fit * (1.0 - 0.3 * smooth(11.0, 12.5, t)) * (1.0 - on_glass)
+        + 0.7 * thump(WHOLE, 0.8, t) + thump(0.0001, 0.5, t)
+    s.broken = if t < BREAK { 0.0 } else if t < REBUILD { t - BREAK } else {
+        let left = 1.0 - smooth(REBUILD, WHOLE, t)
+        2.0 * left * left
+    }
+    // Two flashes in the whole show, well under three a second.
+    s.flash = thump(BURST, 0.5, t) + 0.8 * thump(BREAK, 0.4, t)
+
+    let trauma = 0.9 * smooth(9.0, BURST, t) * (1.0 - smooth(BURST, BURST + 0.6, t)) + 1.6 * thump(BURST, 0.9, t)
+    let mouth: f32 = 0.0
+    let look_x = mouse_x
+    let look_y = mouse_y
+    let slot: u64 = 0
+    let pane: u64 = 0
+    for i in 0..BEATS.len() {
+        let b = BEATS[i]
+        let age = t - b.at
+        let w = i * 6
+        let g = pane * 4
+        if b.how == .Smash {
+            // Where the glass will break is known from the start; how far it has cracked is not.
+            pane += 1
+            s.glass[g] = b.x
+            s.glass[g + 1] = b.y
+        }
+        if b.how == .Say {
+            let a = smooth(0.0, 0.15, age) * (1.0 - smooth(SAY, SAY + 0.3, age))
+            s.words[w] = b.x
+            s.words[w + 1] = b.y
+            s.words[w + 3] = b.size
+            s.words[w + 4] = a
+            if age > 0.0 && age < 1.0 { mouth = std.num.max(mouth, 0.10 + 0.16 * (age * 21.0).sin().abs()) }
+            if a > 0.0 || age > -1.0 && age < 0.0 { look_x = 360.0; look_y = 300.0 }
+            continue
+        }
+        if age > -0.45 && age < 0.25 { look_x = b.x; look_y = b.y }
+        if age < -FLIGHT { continue }
+        mouth = std.num.max(mouth, thump(b.at - FLIGHT, 1.1, t))
+        trauma += (if b.how == .Smash { 1.0 } else { 0.35 + b.size / 200.0 }) * thump(b.at, 0.7, t)
+        if age < 0.0 {
+            let f = 1.0 + age / FLIGHT
+            s.words[w] = 360.0 + (b.x - 360.0) * f
+            s.words[w + 1] = 232.0 + (b.y - 232.0) * f
+            s.words[w + 3] = b.size * (0.25 + 0.95 * f)
+            s.words[w + 4] = 1.0
+            s.words[w + 5] = 1.0
+            continue
+        }
+        // Lands, hangs for a moment, then tumbles off the bottom.
+        let fall = std.num.max(age - 0.28, 0.0f32)
+        if fall > 1.2 { continue }
+        let side = if rnd(b.at) > 0.5 { 1.0 } else { -1.0f32 }
+        s.words[w] = b.x + side * 70.0 * fall
+        s.words[w + 1] = b.y - 130.0 * fall + 900.0 * fall * fall
+        s.words[w + 2] = side * (0.06 + 2.2 * fall)
+        s.words[w + 3] = b.size * (1.0 + 0.25 * thump(b.at, 0.25, t))
+        s.words[w + 4] = 1.0
+        s.words[w + 5] = thump(b.at, 1.2, t)
+        if b.how == .Smash {
+            s.glass[g + 2] = (if b.at == BREAK { 1400.0 } else { 150.0 + 45.0 * pane.to_f32() }) * smooth(-0.02, 0.09, age)
+        }
+        if age < 1.4 && slot < 6 {
+            let h = slot * 4
+            slot += 1
+            s.hits[h] = b.x
+            s.hits[h + 1] = b.y
+            s.hits[h + 2] = age
+            s.hits[h + 3] = b.size / 90.0
+        }
+    }
+    s.mouth = std.num.max(mouth, 0.9 * smooth(9.0, 9.6, t) * (1.0 - smooth(BURST, BURST + 0.5, t))) * s.face
+    let blink = if t < BREAK && rnd((t / 0.16).floor()) > 0.955 { 0.0 } else { 1.0f32 }
+    let slow_blink = 1.0 - thump(17.6, 0.35, t)
+    s.lid = smooth(2.5, 3.1, t) * (1.0 - 0.9 * smooth(8.8, 9.3, t) * (1.0 - smooth(BURST - 0.1, BURST, t)))
+        * (1.0 - 0.35 * s.dizzy) * blink * slow_blink
+    let n = std.num.max(((look_x - 360.0) * (look_x - 360.0) + (look_y - 210.0) * (look_y - 210.0)).sqrt(), 120.0f32)
+    s.gaze_x = (look_x - 360.0) / n * (1.0 - s.dizzy) + (t * 9.0).cos() * s.dizzy
+    s.gaze_y = (look_y - 210.0) / n * (1.0 - s.dizzy) + (t * 9.0).sin() * s.dizzy
+    trauma = std.num.min(trauma, 1.6f32)
+    s.shake_x = ((t * 71.0).sin() * 0.6 + (t * 113.0).sin() * 0.4) * 7.0 * trauma
+    s.shake_y = ((t * 83.0).cos() * 0.6 + (t * 127.0).sin() * 0.4) * 6.0 * trauma
+    s
+}
+
+/// What cell `i` claims at `t`: the truth, or, more and more often, a random tick or cross.
+pub fn chaos_cell(i: u64, t: f32, truth: f32) -> f32 {
+    let odds = 0.12 * smooth(0.3, 1.5, t) + 0.35 * smooth(3.0, 8.4, t) + 0.5 * smooth(9.0, BURST, t)
+    // Holds its breath from the hush until the glass is back.
+    let clock = std.num.min(t, HUSH)
+    let own = i.to_f32() * 0.37
+    let turn = (clock * (1.5 + 2.5 * smooth(4.0, 13.0, clock)) + own).floor()
+    if t > WHOLE || rnd(turn + own * 7.0) > odds { return truth }
+    if rnd(turn * 1.7 + own) > 0.3 { 1.0 } else { -1.0 }
+}
+
+/// Where a needle twitches to while the window has a mind of its own.
+pub fn chaos_needle(t: f32, side: f32) -> f32 {
+    if t >= BREAK { return 0.0 }
+    let super_ = smooth(8.8, BURST, t) * (1.0 - smooth(HUSH, HUSH + 0.2, t))
+    let twitch = rnd((t * 2.6 + side * 0.5).floor() + side * 31.0) * 0.8 * (1.0 - smooth(HUSH, HUSH + 0.2, t))
+    twitch * (1.0 - super_) + super_
+}
+
+/// The script's words, one a line, for the host to draw.
+pub fn script() -> str {
+    let all = ""
+    for i in 0..BEATS.len() { all = "$all${BEATS[i].text}\n" }
+    all
+}
+
+test "only the whole code starts the show" {
+    let at: u64 = 0
+    // The extra Up at the start is forgiven.
+    let keys: [Pad; 11] = [.Up, .Up, .Up, .Down, .Down, .Left, .Right, .Left, .Right, .B, .A]
+    for i in 0..10u64 { assert !konami(mut at, keys[i]) }
+    assert konami(mut at, keys[10])
+    assert at == 0
+    let _ = konami(mut at, .Up)
+    let _ = konami(mut at, .Left)
+    assert at == 0
+}
+
+test "the show starts and ends as the plain window" {
+    for t in [0.0f32, SHOW_END, SHOW_END + 5.0] {
+        let s = show_at(t, 0.0, 0.0)
+        assert s.clock == 0.0 && s.face == 0.0 && s.crack == 0.0 && s.broken == 0.0
+    }
+    assert show_at(SHOW_END - 0.01, 0.0, 0.0).face == 0.0
+    assert show_at(SHOW_END - 0.01, 0.0, 0.0).crack == 0.0
+    for i in 0..CELLS { assert chaos_cell(i, WHOLE + 0.1, -1.0) == -1.0 }
+}
+
+test "every frame of the show is finite, and the glass is whole again before it ends" {
+    for f in 0..3600u64 {
+        let s = show_at(f.to_f32() / 120.0, 10.0, 700.0)
+        assert s.broken >= 0.0 && s.broken < 4.0
+        assert s.heat >= 0.0 && s.heat <= 1.0 && s.mouth <= 1.0
+        assert s.shake_x.abs() < 20.0 && s.shake_y.abs() < 20.0
+        for w in s.words { assert w.abs() < 3000.0 }
+    }
+    assert show_at(WHOLE, 0.0, 0.0).broken == 0.0
+}

@@ -1,0 +1,20 @@
+#!/bin/sh
+# The C compiler for Linux builds: BLOOD_CC="$PWD/linux/cc" blood build
+#
+# Blood's UI host names its libraries with inline assembly, which Blood 0.0.20 bans in fetched
+# packages. Without __ELF__ it skips that, and package.blood names the libraries instead.
+# When linking, the wraps send some of the host's calls through stage.c; see there.
+link=1
+for a in "$@"; do
+    case $a in
+        */linux/*_linux.c) set -- -U__ELF__ -DUI_LINUX_HAS_WGPU=1 "$@"; link= ;;
+        -c | -E | -S | -fsyntax-only | -\#\#\# | --version | -v | -dump* | -print* | --print*) link= ;;
+    esac
+done
+if [ $# -gt 1 ] && [ "$link" ]; then
+    for f in ui_gpu_create ui_gpu_resize blood_ui_poll blood_ui_poll_live wgpuSurfaceGetCapabilities wgpuSurfaceConfigure \
+        wgpuSurfaceUnconfigure wgpuSurfaceGetCurrentTexture wgpuCommandEncoderBeginRenderPass wgpuCommandEncoderFinish; do
+        set -- "$@" "-Wl,--wrap=$f"
+    done
+fi
+exec "${CLANG:-clang}" "$@"

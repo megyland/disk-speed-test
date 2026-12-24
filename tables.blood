@@ -1,0 +1,218 @@
+/// What the two tables can show besides video: everyday copies, and the drive's own figures.
+namespace diskspeed
+
+@derive(Copy, Eq)
+pub enum Table { Video, Everyday, Drive }
+
+pub const TABLES: [Table; 3] = [.Video, .Everyday, .Drive]
+
+pub fn Table.name(t: Table) -> str { match t { .Video => "Video", .Everyday => "Everyday", .Drive => "Drive" } }
+
+/// Titles of the left and right tables.
+pub fn Table.titles(t: Table) -> (str, str) {
+    match t {
+        .Video => ("Will It Work?", "How Fast?")
+        .Everyday => ("How Long?", "How Much?")
+        .Drive => ("How Steady?", "How Quick?")
+    }
+}
+
+pub struct Thing { name: str, gb: f32 }
+
+/// Rows of "How Long?", in decimal gigabytes.
+pub const THINGS: [Thing; 14] = [
+    Thing { name: "Photo 50 MB", gb: 0.05 },
+    Thing { name: "Album 500 MB", gb: 0.5 },
+    Thing { name: "Film 5 GB", gb: 5.0 },
+    Thing { name: "System 15 GB", gb: 15.0 },
+    Thing { name: "Card 32 GB", gb: 32.0 },
+    Thing { name: "4K film 60 GB", gb: 60.0 },
+    Thing { name: "Game 100 GB", gb: 100.0 },
+    Thing { name: "Phone 128 GB", gb: 128.0 },
+    Thing { name: "Shoot 200 GB", gb: 200.0 },
+    Thing { name: "Phone 256 GB", gb: 256.0 },
+    Thing { name: "Laptop 512 GB", gb: 512.0 },
+    Thing { name: "Laptop 1 TB", gb: 1000.0 },
+    Thing { name: "Backup 2 TB", gb: 2000.0 },
+    Thing { name: "Archive 8 TB", gb: 8000.0 },
+]
+
+/// What to compare this drive with: usual large-file speeds, in MB/s.
+pub struct Rival { name: str, write: f32, read: f32 }
+pub const RIVALS: [Rival; 2] = [
+    Rival { name: "SATA SSD", write: 520.0, read: 550.0 },
+    Rival { name: "Hard drive", write: 180.0, read: 180.0 },
+]
+
+/// Local AI models at 4-bit, by parameter count.
+const MODELS: [Thing; 5] = [
+    Thing { name: "8B, 5 GB", gb: 5.0 },
+    Thing { name: "14B, 9 GB", gb: 9.0 },
+    Thing { name: "32B, 20 GB", gb: 20.0 },
+    Thing { name: "70B, 43 GB", gb: 43.0 },
+    Thing { name: "120B, 65 GB", gb: 65.0 },
+]
+
+/// What a cable really carries, in MB/s.
+const CABLES: [Rival; 5] = [
+    Rival { name: "USB 5 Gb/s", write: 450.0, read: 450.0 },
+    Rival { name: "USB 10 Gb/s", write: 1050.0, read: 1050.0 },
+    Rival { name: "USB 20 Gb/s", write: 2100.0, read: 2100.0 },
+    Rival { name: "USB4 40 Gb/s", write: 3800.0, read: 3800.0 },
+    Rival { name: "USB4 80 Gb/s", write: 6500.0, read: 6500.0 },
+]
+
+const BLOCK_NAMES: [str; 5] = ["4 KB", "16 KB", "64 KB", "256 KB", "1 MB"]
+const REPLY_NAMES: [str; 5] = ["A second", "Typical", "1 in 100", "1 in 1,000", "Slowest"]
+const STEADY_NAMES: [str; 5] = ["Average", "Fastest", "Slowest", "At the start", "At the end"]
+
+/// Names of the three blocks in the right-hand table.
+pub fn block_name(t: Table, block: u64) -> str {
+    match t {
+        .Video => CODECS[block].name()
+        .Everyday => (["Load an AI model", "Fills a cable", "4K60 streams"])[block]
+        .Drive => (["Random MB/s", "4 KB at a time", "Large file MB/s"])[block]
+    }
+}
+
+pub fn block_row(t: Table, block: u64, i: u64) -> str {
+    match t {
+        .Video => SIZES[i].name
+        .Everyday => if block == 0 { MODELS[i].name } else if block == 1 { CABLES[i].name } else { STREAMS[i] }
+        .Drive => if block == 0 { BLOCK_NAMES[i] } else if block == 1 { REPLY_NAMES[i] } else { STEADY_NAMES[i] }
+    }
+}
+
+const STREAMS: [str; 5] = ["Streaming", "H.265 camera", "Blackmagic RAW", "ProRes 422 HQ", "Uncompressed"]
+/// MB/s of one 4K60 stream of each kind above.
+const STREAM_MB: [f32; 5] = [3.1, 25.0, 149.3, 220.9, 1244.2]
+
+/// One figure of the right-hand table, or nothing until it is measured.
+pub fn block_text(t: Table, block: u64, i: u64, mb_s: f32, reading: bool, stats: [u64; 140]) -> str {
+    if t == .Drive { return drive_text(block, i, mb_s, reading, stats) }
+    if mb_s <= 0.0 { return "" }
+    if t == .Video { return fps_text(CODECS[block], SIZES[i], mb_s) }
+    match block {
+        0 => time_text(MODELS[i].gb * 1000.0 / mb_s)
+        1 => {
+            let most = if reading { CABLES[i].read } else { CABLES[i].write }
+            let share = (mb_s * 100.0 / most).round().to_u64()
+            if share > 100 { "full" } else { "$share%" }
+        }
+        _ => {
+            let n = (mb_s / STREAM_MB[i]).to_u64()
+            if n > 999 { "999+" } else { "$n" }
+        }
+    }
+}
+
+fn drive_text(block: u64, i: u64, mb_s: f32, reading: bool, stats: [u64; 140]) -> str {
+    if block == 0 {
+        let v = stats[stat(RANDOM, reading, i)]
+        return if v == 0 { "" } else { short(v.to_f32() / 1000.0) }
+    }
+    if block == 1 {
+        let v = stats[stat(REPLY, reading, i)]
+        return if v == 0 { "" } else if i == 0 { count_text(v) } else { wait_text(v) }
+    }
+    if mb_s <= 0.0 { return "" }
+    if i == 0 { return short(mb_s) }
+    let n: u64 = 0
+    let most: u64 = 0
+    let least: u64 = 0
+    while n < SLICES && stats[stat(GRAPH, reading, n)] > 0 {
+        let v = stats[stat(GRAPH, reading, n)]
+        most = std.num.max(most, v)
+        least = if n == 0 { v } else { std.num.min(least, v) }
+        n += 1
+    }
+    if n < 10 { return "" }
+    let v = match i {
+        1 => most
+        2 => least
+        3 => mean(stats, stat(GRAPH, reading, 0))
+        _ => mean(stats, stat(GRAPH, reading, n - 5))
+    }
+    short(v.to_f32() / 1000.0)
+}
+
+/// Five slices from `at`.
+fn mean(stats: [u64; 140], at: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0..5u64 { sum += stats[at + i] }
+    sum / 5
+}
+
+/// A speed in at most four characters.
+fn short(mb_s: f32) -> str {
+    if mb_s >= 100.0 { return "${mb_s.round().to_u64()}" }
+    let tenths = (mb_s * 10.0).round().to_u64()
+    "${tenths / 10}.${tenths % 10}"
+}
+
+fn count_text(n: u64) -> str { if n < 10_000 { "$n" } else { "${n / 1000}K" } }
+
+fn wait_text(ns: u64) -> str {
+    if ns < 999_500 { return "${std.num.max((ns + 500) / 1000, 1u64)} µs" }
+    if ns < 9_950_000 { return "${(ns + 50_000) / 1_000_000}.${(ns + 50_000) / 100_000 % 10} ms" }
+    if ns < 1_000_000_000 { "${(ns + 500_000) / 1_000_000} ms" } else { "${ns / 1_000_000_000} s" }
+}
+
+/// A duration in at most six characters: 0.4 s, 38 s, 5m 20s, 2h 05m, 3 days.
+pub fn time_text(seconds: f32) -> str {
+    if seconds < 0.095 { return "< 0.1 s" }
+    if seconds < 9.95 {
+        let tenths = (seconds * 10.0).round().to_u64()
+        return "${tenths / 10}.${tenths % 10} s"
+    }
+    let s = seconds.round().to_u64()
+    if s < 60 { return "$s s" }
+    if s < 3600 { return "${s / 60}m ${two(s % 60)}s" }
+    if s < 86_400 { return "${s / 3600}h ${two(s % 3600 / 60)}m" }
+    let tenths = s * 10 / 86_400
+    "${tenths / 10}.${tenths % 10} d"
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Top of the speed graph, in KB/s: the next 1, 2, 4, 6 or 8 above everything measured.
+pub fn graph_top(stats: [u64; 140]) -> u64 {
+    let most: u64 = 0
+    for i in 0..SLICES * 2 { most = std.num.max(most, stats[GRAPH + i]) }
+    let unit: u64 = 10_000
+    loop {
+        for step in [1u64, 2, 4, 6, 8] { if most <= unit * step { return unit * step } }
+        unit *= 10
+    }
+}
+
+test "times read naturally" {
+    assert time_text(0.01) == "< 0.1 s"
+    assert time_text(0.42) == "0.4 s"
+    assert time_text(59.4) == "59 s"
+    assert time_text(59.7) == "1m 00s"
+    assert time_text(320.0) == "5m 20s"
+    assert time_text(7500.0) == "2h 05m"
+    assert time_text(44444.0) == "12h 20m"
+    assert time_text(172800.0) == "2.0 d"
+}
+
+test "waits read naturally" {
+    assert wait_text(300) == "1 µs"
+    assert wait_text(84_600) == "85 µs"
+    assert wait_text(1_240_000) == "1.2 ms"
+    assert wait_text(9_960_000) == "10 ms"
+    assert wait_text(45_000_000) == "45 ms"
+}
+
+test "steadiness comes from the graph, and nothing shows before it is measured" {
+    let stats: [u64; 140] = [0; 140]
+    for b in 0..3u64 { for i in 0..5u64 { assert drive_text(b, i, 0.0, true, stats) == "" } }
+    // Fast at first, then the cache runs out.
+    for i in 0..SLICES { stats[stat(GRAPH, false, i)] = if i < 20 { 5_000_000 } else { 1_200_000 } }
+    assert drive_text(2, 1, 2000.0, false, stats) == "5000"
+    assert drive_text(2, 2, 2000.0, false, stats) == "1200"
+    assert drive_text(2, 3, 2000.0, false, stats) == "5000"
+    assert drive_text(2, 4, 2000.0, false, stats) == "1200"
+    assert graph_top(stats) == 6_000_000
+}

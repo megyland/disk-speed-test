@@ -1,0 +1,122 @@
+/// Which video formats a disk can keep up with, from its measured speed.
+namespace diskspeed
+
+@derive(Copy, Eq)
+pub enum Codec { Braw, ProRes, H265 }
+
+pub const CODECS: [Codec; 3] = [.Braw, .ProRes, .H265]
+
+pub struct Format { name: str, w: u32, h: u32, fps: f32 }
+
+/// Rows of "Will It Work?". 1080i60 is 30 full frames a second.
+pub const FORMATS: [Format; 14] = [
+    Format { name: "NTSC/PAL", w: 720, h: 576, fps: 25.0 },
+    Format { name: "720p60", w: 1280, h: 720, fps: 60.0 },
+    Format { name: "1080i60", w: 1920, h: 1080, fps: 30.0 },
+    Format { name: "1080p25", w: 1920, h: 1080, fps: 25.0 },
+    Format { name: "1080p60", w: 1920, h: 1080, fps: 60.0 },
+    Format { name: "2K DCI 24", w: 2048, h: 1080, fps: 24.0 },
+    Format { name: "2160p25", w: 3840, h: 2160, fps: 25.0 },
+    Format { name: "2160p60", w: 3840, h: 2160, fps: 60.0 },
+    Format { name: "4320p25", w: 7680, h: 4320, fps: 25.0 },
+    Format { name: "4320p60", w: 7680, h: 4320, fps: 60.0 },
+    Format { name: "8K DCI 24", w: 8192, h: 4320, fps: 24.0 },
+    Format { name: "8K DCI 60", w: 8192, h: 4320, fps: 60.0 },
+    Format { name: "12K DCI 24", w: 12288, h: 6480, fps: 24.0 },
+    Format { name: "12K DCI 60", w: 12288, h: 6480, fps: 60.0 },
+]
+
+/// Rows of "How Fast?".
+pub const SIZES: [Format; 5] = [
+    Format { name: "NTSC/PAL", w: 720, h: 576, fps: 0.0 },
+    Format { name: "1080 HD", w: 1920, h: 1080, fps: 0.0 },
+    Format { name: "2160 4K", w: 3840, h: 2160, fps: 0.0 },
+    Format { name: "4320 8K", w: 7680, h: 4320, fps: 0.0 },
+    Format { name: "6480 12K", w: 12288, h: 6480, fps: 0.0 },
+]
+
+pub fn Codec.name(c: Codec) -> str {
+    match c { .Braw => "Blackmagic RAW", .ProRes => "ProRes 422 HQ", .H265 => "H.265" }
+}
+
+/// Compressed bits per pixel: BRAW is 12-bit at 5:1; ProRes follows Apple's published target rates
+/// (SD runs richer); H.265 assumes a 200 Mb/s UHD60 camera file.
+fn bits_per_pixel(c: Codec, h: u32) -> f32 {
+    match c {
+        .Braw => 2.4
+        .ProRes => if h < 720 { 6.07 } else { 3.55 }
+        .H265 => 0.4
+    }
+}
+
+/// Decimal megabytes in one compressed frame.
+pub fn frame_mb(c: Codec, f: Format) -> f32 {
+    f.w.to_f32() * f.h.to_f32() * bits_per_pixel(c, f.h) / 8_000_000.0
+}
+
+pub fn keeps_up(c: Codec, f: Format, mb_s: f32) -> bool { mb_s >= frame_mb(c, f) * f.fps }
+
+/// Frames per second as at most four characters: 850, 24K.
+pub fn fps_text(c: Codec, f: Format, mb_s: f32) -> str {
+    if mb_s <= 0.0 { return "" }
+    let n = (mb_s / frame_mb(c, f)).to_u64()
+    if n < 10_000 { "$n" } else { "${n / 1000}K" }
+}
+
+/// Speeds at the seven dial ticks, evenly spaced so slow disks still move the needle.
+pub const TICKS: [f32; 7] = [0.0, 250.0, 1000.0, 2500.0, 5000.0, 7500.0, 10000.0]
+const TICK_LABELS: [str; 7] = ["0", "250", "1K", "2.5K", "5K", "7.5K", "10K"]
+
+/// The dial can be marked for slow or very fast drives. `TICKS` belong to the middle one.
+pub struct Dial { name: str, scale: f32, labels: [str; 7] }
+pub const DIALS: [Dial; 3] = [
+    Dial { name: "1K", scale: 0.1, labels: ["0", "25", "100", "250", "500", "750", "1K"] },
+    Dial { name: "10K", scale: 1.0, labels: TICK_LABELS },
+    Dial { name: "20K", scale: 2.0, labels: ["0", "500", "2K", "5K", "10K", "15K", "20K"] },
+]
+
+/// Where a speed sits on the 10K dial, 0 to 1.
+pub fn dial_pos(mb_s: f32) -> f32 {
+    for i in 0..6u64 {
+        if mb_s < TICKS[i + 1] {
+            return (i.to_f32() + (mb_s - TICKS[i]) / (TICKS[i + 1] - TICKS[i])) / 6.0
+        }
+    }
+    1.0
+}
+
+/// 5324.7 from kilobytes per second.
+pub fn speed_text(kb_s: u64) -> str { "${kb_s / 1000}.${kb_s % 1000 / 100}" }
+
+test "ProRes rates match Apple's published targets" {
+    // 1080p25 is 184 Mb/s and UHD p60 is 1768 Mb/s in the ProRes white paper.
+    let hd = frame_mb(.ProRes, FORMATS[3]) * 25.0 * 8.0
+    let uhd = frame_mb(.ProRes, FORMATS[7]) * 60.0 * 8.0
+    assert hd > 180.0 && hd < 188.0
+    assert uhd > 1740.0 && uhd < 1790.0
+}
+
+test "a disk passes a format only at or above its rate" {
+    assert keeps_up(.ProRes, FORMATS[3], 24.0)
+    assert !keeps_up(.ProRes, FORMATS[3], 22.0)
+    assert !keeps_up(.Braw, FORMATS[0], 0.0)
+}
+
+test "the dial is monotonic and clamps" {
+    assert dial_pos(0.0) == 0.0
+    assert dial_pos(2500.0) == 0.5
+    assert dial_pos(99999.0) == 1.0
+    let last: f32 = -1.0
+    for i in 0..100u64 {
+        let p = dial_pos(i.to_f32() * 100.0)
+        assert p > last
+        last = p
+    }
+}
+
+test "numbers fit their cells" {
+    assert speed_text(5324760) == "5324.7"
+    assert speed_text(0) == "0.0"
+    assert fps_text(.Braw, SIZES[0], 0.0) == ""
+    assert fps_text(.H265, SIZES[0], 9999.0).len() <= 4
+}

@@ -1,0 +1,50 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BLOOD: 0.0.20
+  WGPU: v29.0.1.1
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 libwayland-dev libfreetype-dev libharfbuzz-dev \
+            libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libpng-dev mesa-vulkan-drivers xvfb fonts-noto-core
+      - name: Blood and wgpu
+        run: |
+          mkdir -p "$RUNNER_TEMP/get" "$HOME/blood" && cd "$RUNNER_TEMP/get"
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
+          curl -fsSLO "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU/wgpu-linux-x86_64-release.zip"
+          sha256sum -c <<S
+          84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7  blood-$BLOOD-linux-x86_64.tar.gz
+          95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  wgpu-linux-x86_64-release.zip
+          S
+          tar xzf blood-*.tar.gz -C "$HOME/blood"
+          unzip -q wgpu-*.zip -d wgpu
+          sudo mkdir -p /usr/local/include/webgpu
+          sudo cp wgpu/include/webgpu/*.h /usr/local/include/webgpu/
+          sudo cp wgpu/lib/libwgpu_native.so /usr/local/lib/ && sudo ldconfig
+          echo "$HOME/blood" >> "$GITHUB_PATH"
+          echo "CLANG=clang-19" >> "$GITHUB_ENV"
+      - name: Build
+        run: ./linux/bundle.sh
+      - name: Test
+        run: BLOOD_CC="$PWD/linux/cc" blood test
+      - name: Run it for real
+        run: |
+          DISKSPEED_SHOT="$PWD/build/linux.png" timeout 60 xvfb-run -a -s "-screen 0 900x860x24" build/disk-speed-test-linux-x86_64/diskspeed
+          test -s build/linux.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: disk-speed-test-linux-x86_64
+          path: |
+            build/*.tar.gz
+            build/linux.png

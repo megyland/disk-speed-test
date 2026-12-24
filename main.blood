@@ -1,0 +1,563 @@
+/// Disk Speed: a remake of the classic disk speed test, written in Blood.
+namespace diskspeed
+
+const W: f32 = 720.0
+const H: f32 = 732.0
+
+@derive(Copy, Eq)
+pub enum Msg { Toggle, Poll, Menu, CloseMenu, Size(u64), Choose, Shot, Save, Press(Pad), EndShow, Show(Table), Once(bool), DialTop(u64), Accent(u64) }
+
+/// File sizes on offer, in GB.
+const GB: [u64; 5] = [1, 2, 5, 10, 50]
+
+/// Linear Display P3, so they can go past white on an HDR screen.
+struct Accent { name: str, tint: [f32; 3] }
+const ACCENTS: [Accent; 4] = [
+    Accent { name: "Blue", tint: [0.02, 0.52, 1.0] },
+    Accent { name: "Green", tint: [0.05, 0.85, 0.30] },
+    Accent { name: "Amber", tint: [1.0, 0.42, 0.03] },
+    Accent { name: "Violet", tint: [0.42, 0.16, 1.0] },
+]
+
+@derive(Copy, Eq)
+enum Ask { Folder, Picture }
+
+pub struct App {
+    job: u64 = 0
+    running: bool = false
+    phase: u32 = 0
+    write: u64 = 0
+    read: u64 = 0
+    progress: u64 = 0
+    dir: str
+    drive: str = ""
+    free: u64 = 0
+    gb: u64 = 5
+    /// Stops after one write and read instead of repeating.
+    once: bool = false
+    table: Table = .Video
+    dial: u64 = 1
+    accent: u64 = 0
+    stats: [u64; 140] = [0; 140]
+    menu: bool = false
+    note: str = ""
+    /// The system's picker is open: for a folder, or for where to save a picture.
+    asking: Option<Ask> = .None
+    /// How much of the easter egg's code has been typed.
+    code: u64 = 0
+}
+
+/// Places one line of text at a fixed spot in the window.
+fn put(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, text: str, st: ui.Style) {
+    let id = v.style(st)
+    let pad = ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad }) { mut v => v.text_box("t", text, .Fixed(w), .Fixed(h), id) }
+}
+
+fn ink(level: u8) -> ui.Color { ui.Color.srgb(level, level, level, 1.0) }
+
+fn style(size: f32, face: u8, align: ui.TextAlign, level: u8) -> ui.Style {
+    ui.Style { font: ui.Font.aligned(size, face, align), color: .Some(ink(level)) }
+}
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "title", 28.0, 30.0, 300.0, 32.0, "Disk Speed Test", style(25.0, ui.FACE_LIGHT, .Left, 232))
+        put(mut v, "drive", 392.0, 27.0, 300.0, 18.0, s.drive, style(13.0, ui.FACE_SEMIBOLD, .Right, 224))
+        put(mut v, "free", 392.0, 45.0, 300.0, 16.0, "${s.free / 1_000_000_000} GB free", style(11.0, ui.FACE_REGULAR, .Right, 150))
+        gauge(mut v, "write", "WRITE", 150.0, s.write, s.dial)
+        gauge(mut v, "read", "READ", 570.0, s.read, s.dial)
+        controls(s, mut v)
+        tabs(s, mut v)
+        match s.table {
+            .Video => will_it_work(s, mut v)
+            .Everyday => how_long(s, mut v)
+            .Drive => how_steady(s, mut v)
+        }
+        blocks(s, mut v)
+        if s.menu { settings(s, mut v) }
+    }
+    v.key(.Space, ui.Mods {}, .Toggle)
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Shot)
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Menu)
+    v.key(.Char { ch: '1' }, ui.Mods { cmd: true }, .Show(.Video))
+    v.key(.Char { ch: '2' }, ui.Mods { cmd: true }, .Show(.Everyday))
+    v.key(.Char { ch: '3' }, ui.Mods { cmd: true }, .Show(.Drive))
+    if !s.menu {
+        v.key(.Up, ui.Mods {}, .Press(.Up))
+        v.key(.Down, ui.Mods {}, .Press(.Down))
+        v.key(.Left, ui.Mods {}, .Press(.Left))
+        v.key(.Right, ui.Mods {}, .Press(.Right))
+        v.key(.Char { ch: 'b' }, ui.Mods {}, .Press(.B))
+        v.key(.Char { ch: 'a' }, ui.Mods {}, .Press(.A))
+        v.key(.Escape, ui.Mods {}, .EndShow)
+    }
+}
+
+fn gauge(mut v: ui.View<Msg>, key: str, name: str, cx: f32, kb_s: u64, dial: u64) {
+    let labels = DIALS[dial].labels
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "name", cx - 60.0, 146.0, 120.0, 24.0, name, style(17.0, ui.FACE_SEMIBOLD, .Center, 214))
+        put(mut v, "speed", cx - 60.0, 244.0, 120.0, 30.0, speed_text(kb_s), style(21.0, ui.FACE_SEMIBOLD, .Center, 245))
+        put(mut v, "unit", cx - 40.0, 272.0, 80.0, 16.0, "MB/s", style(12.0, ui.FACE_SEMIBOLD, .Center, 190))
+        for i in 0..7u64 {
+            // Clockwise from the lower left, 45 degrees a tick.
+            let a = (135.0 + i.to_f32() * 45.0) * 3.14159265 / 180.0
+            let x = cx + a.cos() * 69.0
+            let y = 204.0 + a.sin() * 69.0
+            let st = style(9.5, ui.FACE_MEDIUM, .Center, if i >= 5 { 205 } else { 150 })
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - 18.0, top: y - 7.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                let id = v.style(st)
+                v.text_box("t", labels[i], .Fixed(36.0), .Fixed(14.0), id)
+            }
+        }
+    }
+}
+
+fn controls(s: App, mut v: ui.View<Msg>) {
+    let clear: Option<ui.Color> = .Some(ui.Color.clear())
+    let round = ui.Style { corners: .Circle, bg: clear, hover_bg: clear, pressed_bg: clear, ..ui.Style {} }
+    let start = v.style(ui.Style { pad: ui.Insets.zero(), font: ui.Font.sized(1.0, ui.FACE_REGULAR), color: clear, ..round })
+    let gear = v.style(ui.Style { pad: ui.Insets.zero(), font: ui.Font.sized(1.0, ui.FACE_REGULAR), color: clear, ..round })
+    let at_start = ui.Insets { left: 302.0, top: 174.0, right: 0.0, bottom: 0.0, specified: true }
+    let at_gear = ui.Insets { left: 344.0, top: 114.0, right: 0.0, bottom: 0.0, specified: true }
+    v.row("start", ui.Box { w: .Hug, h: .Hug, pad: at_start }) { mut v =>
+        v.button_box("go", if s.running { "Stop speed test" } else { "Start speed test" }, .Fixed(116.0), .Fixed(116.0), start, .Toggle)
+    }
+    v.row("gear", ui.Box { w: .Hug, h: .Hug, pad: at_gear }) { mut v =>
+        v.button_box("open", "Settings", .Fixed(32.0), .Fixed(32.0), gear, .Menu)
+    }
+    let at_icon = ui.Insets { left: 351.0, top: 121.0, right: 0.0, bottom: 0.0, specified: true }
+    v.row("icon", ui.Box { w: .Hug, h: .Hug, pad: at_icon }) { mut v =>
+        v.system_symbol("gear", "gearshape.fill", 18.0, 14.0, 0, .Color { color: ink(170) })
+        v.decorative()
+    }
+    put(mut v, "small", 300.0, 212.0, 120.0, 14.0, "SPEED TEST", style(9.5, ui.FACE_SEMIBOLD, .Center, 165))
+    put(mut v, "big", 300.0, 225.0, 120.0, 26.0, if s.running { "STOP" } else { "START" }, style(21.0, ui.FACE_BOLD, .Center, 245))
+    let bad = s.note.len() > 0
+    let status = if bad {
+        s.note.clone()
+    } else if s.phase == WRITING {
+        "Writing ${s.gb} GB"
+    } else if s.phase == READING {
+        "Reading back"
+    } else if s.phase == POKING {
+        "Testing small files"
+    } else if s.running {
+        "Preparing"
+    } else {
+        ""
+    }
+    let st = style(11.0, ui.FACE_MEDIUM, .Center, 165)
+    put(mut v, "status", 266.0, 306.0, 188.0, 16.0, status, if bad { ui.Style { color: .Some(ui.Color.srgb(255, 120, 104, 1.0)), ..st } } else { st })
+}
+
+/// Which table to show, along the left of the header strip.
+fn tabs(s: App, mut v: ui.View<Msg>) {
+    v.stack("tabs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "head", 0.0, 340.0, 468.0, 18.0, s.table.titles().0, style(13.0, ui.FACE_SEMIBOLD, .Center, 236))
+        let clear: Option<ui.Color> = .Some(ui.Color.clear())
+        let hover: Option<ui.Color> = .Some(ui.Color.srgb(255, 255, 255, 0.10))
+        let pad = ui.Insets { left: 6.0, top: 339.0, right: 0.0, bottom: 0.0, specified: true }
+        v.row("row", ui.Box { w: .Hug, h: .Hug, pad }) { mut v =>
+            for t in TABLES {
+                let on = t == s.table
+                let look = v.style(ui.Style {
+                    pad: ui.Insets.zero(), bg: clear, hover_bg: hover, pressed_bg: hover
+                    ..style(11.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center, if on { 236 } else { 140 })
+                })
+                v.button_box(t.name(), t.name(), .Fixed(if t == .Everyday { 62.0 } else { 44.0 }), .Fixed(20.0), look, .Show(t))
+            }
+        }
+    }
+}
+
+fn mb(kb_s: u64) -> f32 { kb_s.to_f32() / 1000.0 }
+
+fn will_it_work(s: App, mut v: ui.View<Msg>) {
+    let codec = style(12.0, ui.FACE_MEDIUM, .Center, 220)
+    let small = style(9.0, ui.FACE_MEDIUM, .Center, 140)
+    let name = style(12.0, ui.FACE_REGULAR, .Right, 205)
+    // The shader draws the marks; this keeps the same answer readable by VoiceOver.
+    let unseen = ui.Style { color: .Some(ui.Color.clear()), ..small }
+    v.stack("will", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "format", 4.0, 394.0, 80.0, 14.0, "FORMAT", ui.Style { font: ui.Font.aligned(9.0, ui.FACE_MEDIUM, .Right), ..small })
+        for c in 0..3u64 {
+            let x = 92.0 + c.to_f32() * 118.0
+            v.stack_ix(c, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                put(mut v, "codec", x, 374.0, 118.0, 18.0, CODECS[c].name(), codec)
+                put(mut v, "w", x, 394.0, 59.0, 14.0, "WRITE", small)
+                put(mut v, "r", x + 59.0, 394.0, 59.0, 14.0, "READ", small)
+            }
+        }
+        for i in 0..14u64 {
+            let y = 412.0 + i.to_f32() * 22.0
+            v.stack_at("row", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                put(mut v, "name", 4.0, y + 3.0, 80.0, 16.0, FORMATS[i].name, name)
+                for c in 0..6u64 {
+                    let speed = if c % 2 == 0 { s.write } else { s.read }
+                    if speed == 0 { continue }
+                    let what = if c % 2 == 0 { "write" } else { "read" }
+                    let ok = if keeps_up(CODECS[c / 2], FORMATS[i], mb(speed)) { "keeps up" } else { "too slow" }
+                    let label = "${FORMATS[i].name} ${CODECS[c / 2].name()} $what: $ok"
+                    put(mut v, "c$c", 92.0 + c.to_f32() * 59.0, y, 59.0, 22.0, label, unseen)
+                }
+            }
+        }
+    }
+}
+
+/// Copy times for this drive, next to two familiar ones.
+fn how_long(s: App, mut v: ui.View<Msg>) {
+    let group = style(12.0, ui.FACE_MEDIUM, .Center, 220)
+    let small = style(9.0, ui.FACE_MEDIUM, .Center, 140)
+    let name = style(10.5, ui.FACE_REGULAR, .Right, 205)
+    v.stack("long", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for c in 0..3u64 {
+            let x = 92.0 + c.to_f32() * 118.0
+            v.stack_ix(c, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                put(mut v, "who", x, 374.0, 118.0, 18.0, if c == 0 { "This drive" } else { RIVALS[c - 1].name }, group)
+                put(mut v, "w", x, 394.0, 59.0, 14.0, "WRITE", small)
+                put(mut v, "r", x + 59.0, 394.0, 59.0, 14.0, "READ", small)
+            }
+        }
+        for i in 0..14u64 {
+            let y = 415.0 + i.to_f32() * 22.0
+            v.stack_at("row", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                put(mut v, "name", 0.0, y + 0.5, 85.0, 16.0, THINGS[i].name, name)
+                for c in 0..6u64 {
+                    let speed = if c == 0 { mb(s.write) } else if c == 1 { mb(s.read) } else {
+                        let r = RIVALS[c / 2 - 1]
+                        if c % 2 == 0 { r.write } else { r.read }
+                    }
+                    if speed <= 0.0 { continue }
+                    let look = if c < 2 { style(11.5, ui.FACE_MEDIUM, .Center, 236) } else { style(11.0, ui.FACE_REGULAR, .Center, 135) }
+                    put(mut v, "c$c", 92.0 + c.to_f32() * 59.0, y, 59.0, 16.0, time_text(THINGS[i].gb * 1000.0 / speed), look)
+                }
+            }
+        }
+    }
+}
+
+/// Labels for the graph the shader draws.
+fn how_steady(s: App, mut v: ui.View<Msg>) {
+    let axis = style(10.0, ui.FACE_MEDIUM, .Right, 150)
+    let t = ACCENTS[s.accent].tint
+    let paint = ui.Style { color: .Some(ui.Color.srgb((t[0].sqrt() * 255.0).to_u8(), (t[1].sqrt() * 255.0).to_u8(), (t[2].sqrt() * 255.0).to_u8(), 1.0)), ..style(11.0, ui.FACE_SEMIBOLD, .Left, 255) }
+    let top = graph_top(s.stats)
+    let any = s.stats[stat(GRAPH, false, 0)] > 0
+    v.stack("steady", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "what", 92.0, 374.0, 200.0, 16.0, "MB/s across the test file", style(11.0, ui.FACE_REGULAR, .Left, 165))
+        put(mut v, "w", 350.0, 374.0, 50.0, 16.0, "WRITE", paint)
+        put(mut v, "r", 404.0, 374.0, 50.0, 16.0, "READ", style(11.0, ui.FACE_SEMIBOLD, .Left, 225))
+        for i in 0..5u64 {
+            if any { put(mut v, (["a", "b", "c", "d", "e"])[i], 4.0, 405.0 + i.to_f32() * 74.0, 82.0, 14.0, "${top * (4 - i) / 4000}", axis) }
+        }
+        if !any { put(mut v, "empty", 92.0, 588.0, 354.0, 18.0, if s.running { "" } else { "Press Start to draw this drive's speed" }, style(12.0, ui.FACE_REGULAR, .Center, 150)) }
+    }
+}
+
+fn blocks(s: App, mut v: ui.View<Msg>) {
+    let small = style(9.0, ui.FACE_MEDIUM, .Center, 140)
+    let name = style(12.0, ui.FACE_REGULAR, .Right, 205)
+    let num = style(12.0, ui.FACE_MEDIUM, .Center, 236)
+    v.stack("fast", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        put(mut v, "head", 469.0, 340.0, 251.0, 18.0, s.table.titles().1, style(13.0, ui.FACE_SEMIBOLD, .Center, 236))
+        for c in 0..3u64 {
+            let y = 390.0 + c.to_f32() * 114.0
+            v.stack_ix(c, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                put(mut v, "codec", 476.0, y - 19.0, 120.0, 18.0, block_name(s.table, c), style(12.0, ui.FACE_SEMIBOLD, .Right, 226))
+                put(mut v, "w", 604.0, y - 16.0, 52.0, 14.0, "WRITE", small)
+                put(mut v, "r", 656.0, y - 16.0, 52.0, 14.0, "READ", small)
+                for i in 0..5u64 {
+                    let ry = y + i.to_f32() * 18.0 + 1.0
+                    v.stack_at("row", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        put(mut v, "name", 476.0, ry, 120.0, 16.0, block_row(s.table, c, i), name)
+                        put(mut v, "w", 604.0, ry, 52.0, 16.0, block_text(s.table, c, i, mb(s.write), false, s.stats), num)
+                        put(mut v, "r", 656.0, ry, 52.0, 16.0, block_text(s.table, c, i, mb(s.read), true, s.stats), num)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn settings(s: App, mut v: ui.View<Msg>) {
+    let label = v.style(style(12.0, ui.FACE_SEMIBOLD, .Left, 226))
+    let quiet = v.style(style(11.0, ui.FACE_REGULAR, .Left, 160))
+    let pad = ui.Insets { left: 0.0, top: 150.0, right: 0.0, bottom: 0.0, specified: true }
+    // Dims the whole window; the popover's own scrim would start at its anchor and leave an edge.
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.35)), fade_enter: true, fade_exit: true })
+    v.stack("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.rect("close", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseMenu)
+        v.decorative()
+    }
+    let top = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, pad, style: top }) { mut v =>
+        let config = ui.kit.PopoverConfig { width: 296.0, max_height: 560.0, radius: 14.0, pad: 16.0, align: .Center, side: .Top, dismiss_on_outside: false }
+        ui.kit.popover(mut v, "settings", true, .Dark, config, .CloseMenu) { mut v =>
+            v.text("where", "Test folder", label)
+            v.text("dir", if s.dir.starts_with("/var/folders/") { "Temporary folder on ${s.drive}" } else { s.dir.clone() }, quiet)
+            ui.kit.button(mut v, "choose", "Choose folder…", ui.kit.ButtonStyle { fill: true }, .Dark, .Choose)
+            v.text("size", "Test file size (GB)", label)
+            let at: u64 = 0
+            for i in 0..GB.len() { if GB[i] == s.gb { at = i } }
+            ui.kit.segments(mut v, "gb", ["1", "2", "5", "10", "50"], at, 264.0, .Dark) { i => .Size(GB[i]) }
+            if s.gb * 1_000_000_000 >= BIG { v.text("wear", "Shows when a drive's fast cache runs out. Runs once, to spare the drive.", quiet) }
+            v.text("run", "Run", label)
+            ui.kit.segments(mut v, "once", ["Until stopped", "Once"], if runs_once(s) { 1 } else { 0 }, 264.0, .Dark) { i => .Once(i == 1) }
+            v.text("top", "Dial goes up to (MB/s)", label)
+            ui.kit.segments(mut v, "dial", [DIALS[0].name, DIALS[1].name, DIALS[2].name], s.dial, 264.0, .Dark) { i => .DialTop(i) }
+            v.text("color", "Accent color", label)
+            ui.kit.segments(mut v, "accent", [ACCENTS[0].name, ACCENTS[1].name, ACCENTS[2].name, ACCENTS[3].name], s.accent, 264.0, .Dark) { i => .Accent(i) }
+            ui.kit.button(mut v, "shot", "Save screenshot…", ui.kit.ButtonStyle { fill: true }, .Dark, .Shot)
+        }
+    }
+}
+
+/// Repeating a 50 GB test would wear an SSD for nothing.
+fn runs_once(s: App) -> bool { s.once || s.gb * 1_000_000_000 >= BIG }
+
+/// Choices from last time; anything out of range falls back.
+fn recall(mut s: App) needs { Stage } {
+    let gb = Stage.choice(std.bytes.of_str("gb"), 5)
+    for size in GB { if size == gb { s.gb = gb } }
+    s.once = Stage.choice(std.bytes.of_str("once"), 0) == 1
+    s.table = TABLES[std.num.min(Stage.choice(std.bytes.of_str("table"), 0), 2u64)]
+    s.dial = std.num.min(Stage.choice(std.bytes.of_str("dial"), 1), 2u64)
+    s.accent = std.num.min(Stage.choice(std.bytes.of_str("accent"), 0), 3u64)
+}
+
+fn look_up_drive(mut s: App) needs { Stage } {
+    let name: Vec<u8> = std.Vec.filled(128, 0u8)
+    s.free = Stage.volume(std.bytes.of_str(s.dir), mut name.items.slice_mut(0, 128))
+    let n: u64 = 0
+    while n < 128 && name[n] != 0 { n += 1 }
+    s.drive = std.text.from_utf8_slice(name.view_of()[0..n]) ?? "Disk"
+}
+
+fn use_folder(mut s: App, dir: str) needs { Stage } {
+    s.dir = dir.clone()
+    s.note = ""
+    look_up_drive(mut s)
+}
+
+fn save_picture(mut s: App, host: u64, path: str) needs { Stage } {
+    s.note = if Stage.snapshot(host, std.bytes.of_str(path)) == 0 { "Couldn't save the picture" } else { "" }
+}
+
+/// Opens the host's own picker, on systems where Blood has none.
+fn ask(mut s: App, what: Ask) needs { Stage } {
+    if s.asking != .None { return }
+    s.asking = .Some(what)
+    Stage.ask(if what == .Picture { 1 } else { 0 }, std.bytes.of_str(s.dir))
+}
+
+fn take_answer(mut s: App, host: u64) needs { Stage } {
+    let Option.Some(what) = s.asking else { return }
+    let buf: Vec<u8> = std.Vec.filled(4096, 0u8)
+    let n = Stage.answer(mut buf.items.slice_mut(0, 4096))
+    if n == 0 { return }
+    s.asking = .None
+    if n == 2 { s.note = "Install zenity to pick files" }
+    if n <= 2 { return }
+    let path = std.text.from_utf8_slice(buf.view_of()[0..n - 2]) ?? ""
+    match what {
+        .Folder => use_folder(mut s, path)
+        .Picture => save_picture(mut s, host, path)
+    }
+}
+
+fn stop(mut s: App, ctl: Ctl) {
+    ctl.want.store(0u64, .Release)
+    s.running = false
+}
+
+fn start(mut s: App, ctl: Ctl, jobs: std.sync.Channel<Job>, pid: u32) needs { Stage } {
+    look_up_drive(mut s)
+    let bytes = s.gb * 1_000_000_000 / CHUNK * CHUNK
+    // Leaves a gigabyte so the test never fills the disk.
+    if s.free < bytes + 1_000_000_000 {
+        s.note = if s.free == 0 { "Can't read that folder" } else { "Not enough free space" }
+        return
+    }
+    s.job += 1
+    s.note = ""
+    s.running = true
+    s.stats = [0; 140]
+    ctl.err.store(0i32, .Release)
+    ctl.write_kbs.store(0u64, .Release)
+    ctl.read_kbs.store(0u64, .Release)
+    ctl.want.store(s.job, .Release)
+    let path = std.path.join(s.dir, ".diskspeed-$pid-${s.job}.tmp")
+    let _ = jobs.try_send(Job { id: s.job, path, bytes, once: runs_once(s) })
+}
+
+fn failure(code: i32) -> str {
+    match code {
+        1 | 13 => "No permission to write here"
+        28 => "The disk is full"
+        30 => "The disk is read-only"
+        6 | 19 => "The disk was disconnected"
+        _ => "Disk error $code"
+    }
+}
+
+fn poll(mut s: App, ctl: Ctl, notes: std.sync.Channel<Note>) {
+    // Read before the notes, so the last of them are in when the job counts as done.
+    let done = ctl.done.load(.Acquire)
+    while notes.try_recv() is .Ok(n) { if n.job == s.job { s.stats[n.at] = n.v } }
+    if s.running && done == s.job { s.running = false }
+    s.phase = ctl.phase.load(.Acquire)
+    s.write = ctl.write_kbs.load(.Acquire)
+    s.read = ctl.read_kbs.load(.Acquire)
+    s.progress = ctl.progress.load(.Acquire)
+    let code = ctl.err.load(.Acquire)
+    if code != 0 && s.running {
+        s.note = failure(code)
+        stop(mut s, ctl)
+    }
+}
+
+/// What the stage should be moving toward for this state.
+fn target(s: App, calm: bool, ripple: bool) -> Target {
+    let scale = DIALS[s.dial].scale
+    let w = dial_pos(mb(s.write) / scale)
+    let r = dial_pos(mb(s.read) / scale)
+    let live = s.running
+    let t = Target {
+        write: if live && s.phase == WRITING { w } else { 0.0 }
+        read: if live && s.phase == READING { r } else { 0.0 }
+        hold_write: w, hold_read: r
+        phase: if live { std.num.max(s.phase, 1u32).to_f32() } else { 0.0 }
+        progress: s.progress.to_f32() / 1000.0
+        ripple: if ripple { 1.0 } else { 0.0 }
+        calm: if calm { 1.0 } else { 0.0 }
+        tint: ACCENTS[s.accent].tint
+        graphing: if s.table == .Drive { 1.0 } else { 0.0 }
+    }
+    if s.table == .Drive {
+        let top = graph_top(s.stats).to_f32()
+        for i in 0..SLICES * 2 { t.graph[i] = s.stats[GRAPH + i].to_f32() / top }
+    }
+    if s.table != .Video { return t }
+    for i in 0..CELLS {
+        let kb_s = if i % 2 == 0 { s.write } else { s.read }
+        if kb_s > 0 {
+            t.cells[i] = if keeps_up(CODECS[i % 6 / 2], FORMATS[i / 6], mb(kb_s)) { 1.0 } else { -1.0 }
+        }
+    }
+    t
+}
+
+fn run_window(ctl: Ctl, jobs: std.sync.Channel<Job>, notes: std.sync.Channel<Note>)
+    needs { ui.WindowHost, ui.desktop.Host, Stage, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
+{
+    let first: Vec<u8> = std.Vec.filled(4096, 0u8)
+    let first_len = Stage.folder(mut first.items.slice_mut(0, 4096))
+    let s = App { dir: std.text.from_utf8_slice(first.view_of()[0..first_len]) ?? "/tmp" }
+    recall(mut s)
+    look_up_drive(mut s)
+    let pid = std.sys.Process.pid()
+    let calm = Stage.calm() == 1
+    // DISKSPEED_SHOT=out.png runs a short test, saves a picture, prints the speeds and quits.
+    let shot = std.os.env("DISKSPEED_SHOT") ?? ""
+    let began: u64 = 0
+    let host: u64 = 0
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    while r.next(
+        mut s,
+        |s, mut sh| {
+            sh.window(ui.app.MAIN, "Disk Speed Test", W, H)
+            if s.running || s.phase != 0 || s.asking != .None || shot.len() > 0 { sh.every("poll", std.time.millis(50), .Poll) }
+        },
+        |_, s, mut v| draw(s, mut v),
+        |mut s, move msg, mut cmds| {
+            let ripple = false
+            let show: f32 = 0.0
+            // Whatever you do during the show, the first thing it does is end it.
+            if Stage.showing() == 1 && msg != .Poll {
+                Stage.set(Target { show: -1.0, ..target(s, calm, false) })
+                return
+            }
+            match msg {
+                .Press(key) => if konami(mut s.code, key) {
+                    stop(mut s, ctl)
+                    if calm { s.note = "Reduce Motion is on" } else { s.note = ""; show = 1.0 }
+                }
+                .EndShow => {}
+                .Toggle => if s.running { stop(mut s, ctl) } else { start(mut s, ctl, jobs, pid); ripple = s.running }
+                .Poll => { poll(mut s, ctl, notes); take_answer(mut s, host) }
+                .Menu => s.menu = !s.menu
+                .CloseMenu => s.menu = false
+                .Size(gb) => { stop(mut s, ctl); s.gb = gb; Stage.remember(std.bytes.of_str("gb"), gb) }
+                .Once(on) => { stop(mut s, ctl); s.once = on; Stage.remember(std.bytes.of_str("once"), if on { 1 } else { 0 }) }
+                .DialTop(i) => { s.dial = i; Stage.remember(std.bytes.of_str("dial"), i) }
+                .Accent(i) => { s.accent = i; Stage.remember(std.bytes.of_str("accent"), i) }
+                .Show(table) => {
+                    s.table = table
+                    for i in 0..TABLES.len() { if TABLES[i] == table { Stage.remember(std.bytes.of_str("table"), i) } }
+                }
+                .Choose => {
+                    stop(mut s, ctl)
+                    let opts = ui.desktop.OpenFileOptions {
+                        prompt: .Some("Test Here"), directory: .Some(s.dir.clone())
+                        can_choose_files: false, can_choose_directories: true
+                    }
+                    match (try ui.desktop.open_files(opts)) {
+                        .Ok(picked) => { if picked is .Some(paths) && paths.len() > 0 { use_folder(mut s, paths[0]) } }
+                        .Err(_) => ask(mut s, .Folder)
+                    }
+                }
+                // Lets the settings panel leave the screen before the picture is taken.
+                .Shot => { s.menu = false; cmds.after(std.time.millis(80), .Save) }
+                .Save => {
+                    let opts = ui.desktop.SaveFileOptions { default_name: .Some("Disk Speed.png"), allowed_extensions: ["png"] }
+                    match (try ui.desktop.save_file(opts)) {
+                        .Ok(path) => { if path is .Some(p) { save_picture(mut s, host, p) } }
+                        .Err(_) => ask(mut s, .Picture)
+                    }
+                }
+            }
+            Stage.set(Target { show, ..target(s, calm, ripple) })
+        },
+    ) {
+        if host == 0 && r.is_open(ui.app.MAIN) {
+            host = r.window_handle(ui.app.MAIN)
+            let _ = Stage.attach(host, Stage.step_fn())
+            Stage.script(std.bytes.of_str(script()))
+            Stage.set(target(s, calm, false))
+        }
+        if shot.len() > 0 {
+            if began == 0 {
+                began = std.sys.Clock.now()
+                start(mut s, ctl, jobs, pid)
+            } else if std.sys.Clock.now() - began > 4_300_000_000 {
+                let _ = Stage.snapshot(host, std.bytes.of_str(shot))
+                std.sys.Stdio.eprintln("write ${speed_text(s.write)} read ${speed_text(s.read)} MB/s")
+                return
+            }
+        }
+    }
+}
+
+pub fn main() {
+    provide {
+        ui.WindowHost, ui.desktop.Host.Live, Stage, Page, std.os.Libc, std.os.FdAtSys, std.tasks.PoolTasks, std.sys.Host
+    } {
+        let ctl = Ctl.new()
+        let jobs = std.sync.Channel.new<Job>(0)
+        let notes = std.sync.Channel.new<Note>(0)
+        scope {
+            let disk = fork { engine(ctl, jobs, notes) }
+            run_window(ctl, jobs, notes)
+            ctl.want.store(0u64, .Release)
+            std.sync.Channel.close(jobs)
+            disk.join_ok()
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move notes)
+    }
+}
