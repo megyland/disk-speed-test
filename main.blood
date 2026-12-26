@@ -49,6 +49,7 @@ pub struct App {
     note: str = ""
     /// The system could not keep its cache out of the way of this test.
     cached: bool = false
+    slow: bool = false
     /// The system's picker is open: for a folder, or for where to save a picture.
     asking: Option<Ask> = .None
     /// How much of the easter egg's code has been typed.
@@ -277,7 +278,8 @@ fn how_steady(s: App, mut v: ui.View<Msg>) {
         for i in 0..5u64 {
             if any { put(mut v, (["a", "b", "c", "d", "e"])[i], 4.0, 405.0 + i.to_f32() * 74.0, 82.0, 14.0, "${top * (4 - i) / 4000}", axis) }
         }
-        if !any { put(mut v, "empty", 92.0, 588.0, 354.0, 18.0, if s.running { "" } else { "Press Start to draw this drive's speed" }, style(12.0, ui.FACE_REGULAR, .Center, 150)) }
+        if s.slow && s.gb > 1 { put(mut v, "slow", 92.0, 588.0, 354.0, 18.0, "Slow drive: pick 1 GB in Settings to fill this", style(12.0, ui.FACE_REGULAR, .Center, 190)) }
+        if !any && !s.slow { put(mut v, "empty", 92.0, 588.0, 354.0, 18.0, if s.running { "" } else { "Press Start to draw this drive's speed" }, style(12.0, ui.FACE_REGULAR, .Center, 150)) }
     }
 }
 
@@ -388,6 +390,7 @@ fn clear(mut s: App) {
     s.job += 1
     s.note = ""
     s.cached = false
+    s.slow = false
     s.write = 0
     s.read = 0
     s.progress = 0
@@ -469,6 +472,8 @@ fn poll(mut s: App, ctl: Ctl, notes: std.sync.Channel<Note>) {
             s.read = n.v
         } else if n.at == CACHED {
             s.cached = true
+        } else if n.at == SLOW {
+            s.slow = true
         } else if n.at == FAILED {
             if s.running { s.note = failure(n.v); stop(mut s, ctl) }
         } else {
@@ -492,10 +497,10 @@ test "another folder clears the results, and a late note cannot bring them back"
         ctl.want.store(3u64, .Release)
         let notes = std.sync.Channel.new<Note>(0)
         defer std.sync.Channel.release(move notes)
-        let late = [WRITE_SPEED, READ_SPEED, CACHED, stat(GRAPH, false, 0)]
+        let late = [WRITE_SPEED, READ_SPEED, CACHED, SLOW, stat(GRAPH, false, 0)]
         for at in late { let _ = notes.try_send(Note { job: 3, at, v: 5_000_000 }) }
         poll(mut s, ctl, notes)
-        assert s.write == 5_000_000 && s.read == 5_000_000 && s.cached && s.stats[0] == 5_000_000
+        assert s.write == 5_000_000 && s.read == 5_000_000 && s.cached && s.slow && s.stats[0] == 5_000_000
         use_folder(mut s, ctl, "/")
         assert s.dir == "/" && s.free > 0 && !s.running && ctl.want.load(.Acquire) == 0
         for at in late { let _ = notes.try_send(Note { job: 3, at, v: 5_000_000 }) }
@@ -503,7 +508,7 @@ test "another folder clears the results, and a late note cannot bring them back"
         let _ = notes.try_send(Note { job: 3, at: FAILED, v: 28 })
         poll(mut s, ctl, notes)
         assert s.running && s.note == ""
-        assert s.write == 0 && s.read == 0 && !s.cached && s.stats[0] == 0
+        assert s.write == 0 && s.read == 0 && !s.cached && !s.slow && s.stats[0] == 0
         // The running job's own failure does stop it.
         let _ = notes.try_send(Note { job: s.job, at: FAILED, v: 28 })
         poll(mut s, ctl, notes)

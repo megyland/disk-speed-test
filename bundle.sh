@@ -6,6 +6,7 @@ app="build/Disk Speed Test.app"
 version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp AppIcon.icns "$app/Contents/Resources/"
+[ -d .blood ] || blood pkg fetch
 blood build -o "$app/Contents/MacOS/diskspeed"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>

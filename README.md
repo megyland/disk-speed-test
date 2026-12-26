@@ -17,7 +17,7 @@ Windows and Linux, written in [Blood](https://blood-lang.org).
 ## Get it
 
 [Download the latest version](https://github.com/megyland/disk-speed-test/releases/latest) for Mac (Apple silicon),
-Windows or Linux. The page says how to open it the first time.
+Windows or Linux (Ubuntu 24.04, Debian 13 or newer). The page says how to open it the first time.
 
 ## Use it
 

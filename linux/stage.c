@@ -692,7 +692,7 @@ void dst_ask(uint64_t save, const uint8_t *dir, size_t n) {
     free(d);
     char arg[4300];
     snprintf(arg, sizeof arg, "--filename=%s", start);
-    char *zenity[] = {"zenity", "--file-selection", save ? "--save" : "--directory", save ? "--title=Save screenshot" : "--title=Test folder", arg, NULL};
+    char *zenity[] = {"zenity", "--file-selection", save ? "--save" : "--directory", save ? "--title=Save screenshot" : "--title=Test folder", arg, save ? "--confirm-overwrite" : NULL, NULL};
     char *kde[] = {"kdialog", save ? "--getsavefilename" : "--getexistingdirectory", start, NULL};
     const char *desktop = getenv("XDG_CURRENT_DESKTOP");
     bool kde_first = desktop && strstr(desktop, "KDE");

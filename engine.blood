@@ -22,7 +22,8 @@ pub const POKING: u32 = 3
 
 /// Everything measured beyond the two dial speeds, as one flat table: write then read for each kind.
 pub const SLICES: u64 = 60
-pub const STATS: u64 = 140
+/// A pass that fills fewer slices than this says too little about how steady a drive is.
+pub const ENOUGH: u64 = 10
 /// KB/s in each of `SLICES` equal parts of a pass.
 pub const GRAPH: u64 = 0
 /// KB/s for each of `BLOCKS`, at random places, one at a time.
@@ -31,14 +32,15 @@ pub const RANDOM: u64 = 120
 pub const REPLY: u64 = 130
 pub const BLOCKS: [u64; 5] = [4096, 16384, 65536, 262144, 1048576]
 
-/// Notes that are not among `STATS`: the two dial speeds in KB/s (live during a pass, its average after),
-/// a cache that could not be skipped, and the `errno` that ended the job.
+/// Notes that are not in that table: the two dial speeds in KB/s (live during a pass, its average after),
+/// a cache that could not be skipped, the `errno` that ended the job, and a pass cut short before `ENOUGH`.
 pub const WRITE_SPEED: u64 = 140
 pub const READ_SPEED: u64 = 141
 pub const CACHED: u64 = 142
 pub const FAILED: u64 = 143
+pub const SLOW: u64 = 144
 
-/// Where one figure lives among `STATS`.
+/// Where one figure lives in that table.
 pub fn stat(kind: u64, reading: bool, at: u64) -> u64 {
     let per = if kind == GRAPH { SLICES } else { 5 }
     kind + at + if reading { per } else { 0 }
@@ -125,6 +127,7 @@ fn run_job(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, mut buf: [u8])
     let (fd, gone) = create(job.path)?
     defer discard(job.path, fd, gone)
     if Page.direct(fd.to_u64()) == 0 { note(notes, job, CACHED, 1) }
+    if std.os.target() is .MacOs { Page.reserve(fd.to_u64(), job.bytes) }
     let began = std.sys.Clock.now()
     let poked = false
     while ctl.want.load(.Acquire) == job.id {
@@ -187,7 +190,10 @@ fn pass(ctl: Ctl, notes: std.sync.Channel<Note>, job: Job, fd: i32, mut buf: [u8
             slice_at = now
             slice_done = done
         }
-        if now - start >= limit { break }
+        if now - start >= limit {
+            if slice < ENOUGH { note(notes, job, SLOW, 1) }
+            break
+        }
     }
     if done > 0 { note(notes, job, speed, kbs(done, std.sys.Clock.now() - start)) }
     done
@@ -272,7 +278,7 @@ test "a pass writes real data, reads it all back and leaves no file" {
         assert buf[skip] == 7 && buf[skip + 999_999] == 7
         assert !std.sys.Fs.exists(path)?
         poke(ctl, notes, job, fd, mut buf.items.slice_mut(skip, skip + 1_048_576), READING, job.bytes)?
-        let seen: [u64; 144] = [0; 144]
+        let seen: [u64; 145] = [0; 145]
         while notes.try_recv() is .Ok(x) { seen[x.at] = x.v }
         assert seen[WRITE_SPEED] > 0 && seen[READ_SPEED] > 0
         // Every slice of both graphs is filled, and the reply times are in order.

@@ -86,6 +86,8 @@ pub shareable extern service Page {
     fn misalign(buf: [u8]) -> u64 = "dst_misalign"
     /// Makes an open file skip the system's cache. Returns 0 when its file system can't.
     fn direct(fd: u64) -> u64 = "dst_direct"
+    /// Asks for the file's space up front. A file system that can't still works, only its first pass is slower.
+    @target(os: "macos") fn reserve(fd: u64, bytes: u64) = "dst_reserve"
     /// Waits until everything written is on the drive, and drops cached copies.
     fn settle(fd: u64) -> u64 = "dst_settle"
     /// Opens a new test file that skips the cache and vanishes with its last handle, both of which Windows

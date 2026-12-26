@@ -126,7 +126,7 @@ fn drive_text(block: u64, i: u64, mb_s: f32, reading: bool, stats: [u64; 140]) -
         least = if n == 0 { v } else { std.num.min(least, v) }
         n += 1
     }
-    if n < 10 { return "" }
+    if n < ENOUGH { return "" }
     let v = match i {
         1 => most
         2 => least
@@ -177,7 +177,8 @@ fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// Top of the speed graph, in KB/s: the next 1, 2, 4, 6 or 8 above everything measured.
 pub fn graph_top(stats: [u64; 140]) -> u64 {
-    let most: u64 = 0
+    // At least 20 MB/s, because a quarter of 10 is not a whole number.
+    let most: u64 = 20_000
     for i in 0..SLICES * 2 { most = std.num.max(most, stats[GRAPH + i]) }
     let unit: u64 = 10_000
     loop {
@@ -215,5 +216,5 @@ test "steadiness comes from the graph, and nothing shows before it is measured" 
     assert drive_text(2, 2, 2000.0, false, stats) == "1200"
     assert drive_text(2, 3, 2000.0, false, stats) == "5000"
     assert drive_text(2, 4, 2000.0, false, stats) == "1200"
-    assert graph_top(stats) == 6_000_000
+    assert graph_top(stats) == 6_000_000 && graph_top([0; 140]) == 20_000
 }

@@ -182,7 +182,7 @@ static NSString *g_script; // The easter egg's words, one a line.
 
 - (void)drawAtlas {
     NSArray<NSString *> *lines = [g_script componentsSeparatedByString:@"\n"];
-    size_t w = 1024, h = 160 * 20;
+    size_t w = 1024, h = 160 * LINES;
     NSMutableData *px = [NSMutableData dataWithLength:w * h];
     CGColorSpaceRef gray = CGColorSpaceCreateWithName(kCGColorSpaceLinearGray);
     CGContextRef ctx = CGBitmapContextCreate(px.mutableBytes, w, h, 8, w, gray, (CGBitmapInfo)kCGImageAlphaNone);
@@ -327,7 +327,7 @@ static NSString *g_script; // The easter egg's words, one a line.
 - (void)words:(id<MTLRenderCommandEncoder>)e {
     [e setRenderPipelineState:_word];
     [e setFragmentTexture:_atlas atIndex:0];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:20];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:LINES];
 }
 
 - (id<MTLCommandBuffer>)encodeShowTo:(id<MTLTexture>)tex {
@@ -426,6 +426,13 @@ uint64_t dst_showing(void) { return g_anim.show.clock > 0; }
 
 // Straight to the drive, past the system's own cache.
 uint64_t dst_direct(uint64_t fd) { return fcntl((int)fd, F_NOCACHE, 1) == 0; }
+// Growing the file during the first pass would time the file system, not the drive. The size stays 0: setting it
+// makes FAT drives write zeros first.
+void dst_reserve(uint64_t fd, uint64_t bytes) {
+    fstore_t f = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = (off_t)bytes};
+    fcntl((int)fd, F_PREALLOCATE, &f);
+}
+
 // Empties the drive's cache too, where its file system can.
 uint64_t dst_settle(uint64_t fd) { return fcntl((int)fd, F_FULLFSYNC) == 0 || fsync((int)fd) == 0; }
 
